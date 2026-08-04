@@ -114,11 +114,11 @@ Nginx 必须为调查 SSE 关闭代理缓冲，并转发 `X-Forwarded-*` 和 `X-
 ## 6. 数据和密钥
 
 - MySQL、Redis、MinIO、Qdrant 使用独立 named volume。
-- `.env`、证书、数据库备份和模型权重不进入 Git。
-- 虚拟机上的环境文件权限设置为 `0600`。
+- 环境文件、证书、数据库备份和模型权重不进入 Git。
+- 环境文件保存在 release 目录之外的 `/etc/experimentops/single-vm.env`，权限设置为 `0600`；切换代码版本不会覆盖密钥。
 - `JWT_SECRET`、MySQL 密码、Redis 密码和 MinIO 密钥不得使用仓库默认值。
 - 数据库密码进入 URL 前必须进行 URL 编码。
-- 备份文件写到虚拟机独立目录，再通过受控方式复制到宿主机；不要把备份放进源码目录。
+- 备份文件写到 `/var/backups/experimentops`，模型写到 `/opt/experimentops/shared/models`；两者均独立于 release，再通过受控方式备份或更新。
 
 由于当前项目没有真实企业数据，部署可以显式初始化合成实验和演示账号，但必须继续标注为 synthetic。关闭重置接口、启用 Redis readiness 和使用 Alembic，并不代表已经接入真实企业数据。
 
@@ -294,13 +294,18 @@ docker info
 
 ### 9.7 创建生产化运行配置
 
-进入部署目录并创建仅 VM 持有的环境文件：
+进入部署目录，把模板安装到 release 目录之外的持久配置目录：
 
 ```bash
 cd /opt/experimentops/current/deploy/single-vm
-cp env.example .env
-chmod 600 .env
+sudo install -d -m 0700 -o "$USER" -g "$USER" /etc/experimentops
+sudo install -m 0600 -o "$USER" -g "$USER" env.example /etc/experimentops/single-vm.env
+sudo install -d -m 0700 -o "$USER" -g "$USER" /var/backups/experimentops
+sudo install -d -m 0750 -o "$USER" -g "$USER" /opt/experimentops/shared/models
+export ENV_FILE=/etc/experimentops/single-vm.env
 ```
+
+后续每次重新登录 SSH，如果要直接运行 Compose 命令，先重新执行 `export ENV_FILE=/etc/experimentops/single-vm.env`。仓库提供的 `deploy.sh`、`check.sh` 和 `backup-mysql.sh` 会自动优先读取该系统配置，不依赖环境变量。
 
 先分别生成密钥：
 
@@ -317,10 +322,10 @@ openssl rand -hex 32
 - `MYSQL_PASSWORD` 与 `MYSQL_PASSWORD_URLENCODED` 填同一个 MySQL 十六进制密码。
 - `REDIS_PASSWORD` 与 `REDIS_PASSWORD_URLENCODED` 填同一个 Redis 十六进制密码。
 
-编辑 `.env`：
+编辑持久环境文件：
 
 ```bash
-nano .env
+nano "$ENV_FILE"
 ```
 
 至少确认：
@@ -336,8 +341,8 @@ AGENT_POLICY=heuristic
 `DEMO_MODE=false` 会关闭演示重置接口并禁止应用自动建表；结构只由 Alembic migration 管理。`SYNTHETIC_SEED_ON_START=true` 会在实验表为空时，以非破坏方式初始化明确标注为 synthetic 的演示账号和场景；重复启动不会删除或覆盖已有调查、记忆和用户。首版部署使用 `heuristic`，不依赖外部 LLM Key。最后检查文件权限和占位符：
 
 ```bash
-stat -c '%a %n' .env
-grep -n 'CHANGE_ME' .env
+stat -c '%a %n' "$ENV_FILE"
+grep -n 'CHANGE_ME' "$ENV_FILE"
 ```
 
 预期权限为 `600`，`grep` 没有输出。不要在工单、截图或终端录屏中展示 `.env` 内容。
@@ -346,9 +351,9 @@ grep -n 'CHANGE_ME' .env
 
 ```bash
 cd /opt/experimentops/current/deploy/single-vm
-docker compose --env-file .env -f compose.yml config --quiet
-docker compose --env-file .env -f compose.yml config --services
-docker compose --env-file .env -f compose.yml run --rm --no-deps gateway nginx -t
+docker compose --env-file "$ENV_FILE" -f compose.yml config --quiet
+docker compose --env-file "$ENV_FILE" -f compose.yml config --services
+docker compose --env-file "$ENV_FILE" -f compose.yml run --rm --no-deps gateway nginx -t
 ```
 
 服务列表应包含：
@@ -383,9 +388,9 @@ bash scripts/deploy.sh
 部署后查看状态：
 
 ```bash
-docker compose --env-file .env -f compose.yml ps -a
-docker compose --env-file .env -f compose.yml logs --tail=100 migrate
-docker compose --env-file .env -f compose.yml logs --tail=100 runtime-api worker gateway
+docker compose --env-file "$ENV_FILE" -f compose.yml ps -a
+docker compose --env-file "$ENV_FILE" -f compose.yml logs --tail=100 migrate
+docker compose --env-file "$ENV_FILE" -f compose.yml logs --tail=100 runtime-api worker gateway
 ```
 
 预期：
@@ -402,7 +407,7 @@ cd /opt/experimentops/current/deploy/single-vm
 bash scripts/check.sh
 ```
 
-脚本自动从 `.env` 读取入口 IP 和端口，并检查：
+脚本自动从 `/etc/experimentops/single-vm.env` 读取入口 IP 和端口，并检查：
 
 - `/healthz` 返回 `status=ok`。
 - `/readyz` 返回 `status=ready`，数据库和队列均 ready。
@@ -419,9 +424,9 @@ BASE_URL=http://192.168.56.10 bash scripts/check.sh
 
 ```bash
 ss -lnt
-docker compose --env-file .env -f compose.yml port gateway 8080
-docker compose --env-file .env -f compose.yml port mysql 3306
-docker compose --env-file .env -f compose.yml port redis 6379
+docker compose --env-file "$ENV_FILE" -f compose.yml port gateway 8080
+docker compose --env-file "$ENV_FILE" -f compose.yml port mysql 3306
+docker compose --env-file "$ENV_FILE" -f compose.yml port redis 6379
 ```
 
 只应看到 Nginx 映射到 `192.168.56.10:80`；MySQL 和 Redis 的 `port` 查询不应返回宿主端口。
@@ -566,7 +571,7 @@ curl.exe -N "$base/api/v1/investigations/$($investigation.id)/events" `
 
 ```bash
 cd /opt/experimentops/current/deploy/single-vm
-docker compose --env-file .env -f compose.yml restart runtime-api worker gateway
+docker compose --env-file "$ENV_FILE" -f compose.yml restart runtime-api worker gateway
 bash scripts/check.sh
 ```
 
@@ -579,9 +584,9 @@ bash scripts/check.sh
 ```bash
 cd /opt/experimentops/current/deploy/single-vm
 bash scripts/backup-mysql.sh
-ls -lh backups/
-sha256sum backups/*.sql.gz
-gzip -t backups/*.sql.gz
+ls -lh /var/backups/experimentops/
+sha256sum /var/backups/experimentops/*.sql.gz
+gzip -t /var/backups/experimentops/*.sql.gz
 ```
 
 预期生成权限受限且能通过 `gzip -t` 的压缩 SQL 文件。再使用 `scp` 把备份和校验值复制到宿主机独立备份目录；不要提交到 Git。
@@ -602,27 +607,27 @@ gzip -t backups/*.sql.gz
 
 ## 10. 更新与回滚顺序
 
-发布新版本时重复 9.1–9.8，解压到新的 `releases/<commit>` 目录。先备份数据库，再让新 release 使用同一份受控 `.env`，构建镜像并运行 migration。验证成功后更新 `current` 软链接并启动新版本。
+发布新版本时重复 9.1–9.8，解压到新的 `releases/<commit>` 目录。先备份数据库，新 release 自动复用 `/etc/experimentops/single-vm.env`，再构建镜像并运行 migration。验证成功后更新 `current` 软链接并启动新版本。
 
 代码回滚可以把 `current` 指回上一个 release；数据库回滚不能简单依赖代码切换。若新版本执行了不可逆 migration，应使用经过验证的数据库备份或编写向下兼容迁移。任何时候都不要通过删除 named volume 达到“回滚”目的。
 
 常用停止命令：
 
 ```bash
-docker compose --env-file .env -f compose.yml stop
+docker compose --env-file "$ENV_FILE" -f compose.yml stop
 ```
 
 仅在明确保留 volumes 的情况下使用：
 
 ```bash
-docker compose --env-file .env -f compose.yml down
+docker compose --env-file "$ENV_FILE" -f compose.yml down
 ```
 
 ## 11. 最终验收清单
 
 - [ ] 发布包对应已提交、测试通过的 commit，SHA-256 校验成功。
 - [ ] VM 使用 NAT + Host-only 双网卡，宿主机能访问 22/80。
-- [ ] `.env` 权限为 0600，不含 `CHANGE_ME`，未进入发布包和 Git。
+- [ ] `/etc/experimentops/single-vm.env` 权限为 0600，不含 `CHANGE_ME`，未进入发布包和 Git。
 - [ ] `migrate` 使用 MySQL 并以状态码 0 退出。
 - [ ] API 和 Worker 使用 MySQL/Redis，不使用 SQLite 或内存队列降级。
 - [ ] `/healthz` 返回 200，`/readyz` 同时确认数据库和 Redis。

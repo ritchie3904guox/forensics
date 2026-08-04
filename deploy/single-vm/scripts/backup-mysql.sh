@@ -4,8 +4,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 COMPOSE_FILE="$DEPLOY_DIR/compose.yml"
-ENV_FILE="${ENV_FILE:-$DEPLOY_DIR/.env}"
-BACKUP_DIR="${BACKUP_DIR:-$DEPLOY_DIR/backups}"
+SYSTEM_ENV_FILE="/etc/experimentops/single-vm.env"
+if [[ -z "${ENV_FILE:-}" ]]; then
+    ENV_FILE="$DEPLOY_DIR/.env"
+    [[ -r "$SYSTEM_ENV_FILE" ]] && ENV_FILE="$SYSTEM_ENV_FILE"
+fi
+if [[ -z "${BACKUP_DIR:-}" ]]; then
+    BACKUP_DIR="$DEPLOY_DIR/backups"
+    [[ -d "/var/backups/experimentops" && -w "/var/backups/experimentops" ]] \
+        && BACKUP_DIR="/var/backups/experimentops"
+fi
 
 if [[ ! -f "$ENV_FILE" ]]; then
     echo "Missing $ENV_FILE" >&2

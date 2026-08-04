@@ -4,7 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 COMPOSE_FILE="$DEPLOY_DIR/compose.yml"
-ENV_FILE="${ENV_FILE:-$DEPLOY_DIR/.env}"
+SYSTEM_ENV_FILE="/etc/experimentops/single-vm.env"
+if [[ -z "${ENV_FILE:-}" ]]; then
+    ENV_FILE="$DEPLOY_DIR/.env"
+    [[ -r "$SYSTEM_ENV_FILE" ]] && ENV_FILE="$SYSTEM_ENV_FILE"
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
     echo "Docker is not installed on the virtual machine." >&2
@@ -29,11 +33,29 @@ if grep -q 'CHANGE_ME' "$ENV_FILE"; then
     exit 1
 fi
 
+env_value() {
+    local key="$1"
+    awk -F= -v key="$key" '
+        $1 == key {
+            sub(/^[^=]*=/, "")
+            gsub(/\r$/, "")
+            gsub(/^\047|\047$/, "")
+            gsub(/^\042|\042$/, "")
+            print
+            exit
+        }
+    ' "$ENV_FILE"
+}
+
 chmod 600 "$ENV_FILE"
-mkdir -p "$DEPLOY_DIR/../../models"
+model_dir="$(env_value MODEL_DIR)"
+[[ -z "$model_dir" ]] && model_dir="$DEPLOY_DIR/../../models"
+[[ "$model_dir" != /* ]] && model_dir="$DEPLOY_DIR/$model_dir"
+mkdir -p "$model_dir"
 
 compose=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 "${compose[@]}" config --quiet
+"${compose[@]}" run --rm --no-deps gateway nginx -t
 "${compose[@]}" up -d --build
 "${compose[@]}" ps
 

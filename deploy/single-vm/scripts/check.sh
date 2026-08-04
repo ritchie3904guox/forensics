@@ -4,7 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 COMPOSE_FILE="$DEPLOY_DIR/compose.yml"
-ENV_FILE="${ENV_FILE:-$DEPLOY_DIR/.env}"
+SYSTEM_ENV_FILE="/etc/experimentops/single-vm.env"
+if [[ -z "${ENV_FILE:-}" ]]; then
+    ENV_FILE="$DEPLOY_DIR/.env"
+    [[ -r "$SYSTEM_ENV_FILE" ]] && ENV_FILE="$SYSTEM_ENV_FILE"
+fi
 BASE_URL="${BASE_URL:-}"
 
 if [[ ! -f "$ENV_FILE" ]]; then
