@@ -15,6 +15,7 @@ docker compose ps
 - 控制台：`http://127.0.0.1:8001/`
 - API 文档：`http://127.0.0.1:8001/docs`
 - 健康检查：`http://127.0.0.1:8001/healthz`
+- 就绪检查：`http://127.0.0.1:8001/readyz`
 
 首次启动时，`migrate` 服务先创建数据库结构，然后 API 写入固定 seed 的六类合成场景。
 
@@ -176,3 +177,5 @@ docker compose logs --tail=200 runtime-api
 docker compose logs --tail=200 worker
 docker compose logs --tail=200 migrate
 ```
+
+`/healthz` 正常但 `/readyz` 返回 503 时，说明进程仍存活，但数据库或非 Demo 环境的 Redis Broker 尚不可用，应优先检查依赖服务而不是重启浏览器。

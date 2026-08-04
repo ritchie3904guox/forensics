@@ -92,10 +92,11 @@ docker compose logs --tail=200 worker
 
 ```bash
 curl -fsS http://127.0.0.1:8001/healthz
+curl -fsS http://127.0.0.1:8001/readyz
 curl -fsS http://127.0.0.1:8001/metrics | head
 ```
 
-`/healthz` 返回 `status=ok`、服务名和版本。随后访问 `http://SERVER_IP:8001/`，使用 Demo 账号登录并完成一次调查。
+`/healthz` 是不访问依赖的 liveness；`/readyz` 检查数据库，且在非 Demo 模式检查 Redis Broker。只有 `/readyz` 返回 200 时才应接收流量。Compose 的 API healthcheck 使用 `/readyz`。随后访问 `http://SERVER_IP:8001/`，使用 Demo 账号登录并完成一次调查。
 
 若服务器有防火墙或云安全组，仅向可信网段开放反向代理的 80/443。推荐由 Nginx、Caddy 或云负载均衡终止 TLS，再反向代理至 8001。
 
@@ -149,6 +150,7 @@ Alembic 会在新 API 启动前升级数据库。升级后检查：
 docker compose ps
 docker compose logs migrate
 curl -fsS http://127.0.0.1:8001/healthz
+curl -fsS http://127.0.0.1:8001/readyz
 ```
 
 如需回滚应用，切换到已验证 commit 后重新构建。数据库 downgrade 可能丢失数据，不应在未备份和未审查迁移脚本时自动执行。

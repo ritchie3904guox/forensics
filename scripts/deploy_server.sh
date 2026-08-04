@@ -30,4 +30,5 @@ docker compose ps
 echo "ExperimentOps Agent deployment started."
 echo "Console: http://127.0.0.1:${BACKEND_PORT:-8001}/"
 echo "Health:  http://127.0.0.1:${BACKEND_PORT:-8001}/healthz"
+echo "Ready:   http://127.0.0.1:${BACKEND_PORT:-8001}/readyz"
 echo "Metrics: http://127.0.0.1:${BACKEND_PORT:-8001}/metrics"

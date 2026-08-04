@@ -13,4 +13,5 @@ app = create_experiment_app(
     llm_api_key=settings.llm_api_key,
     llm_api_base=settings.llm_api_base,
     llm_model=settings.llm_model,
+    redis_url=settings.redis_url,
 )

@@ -138,6 +138,7 @@ Open:
 - Console: `http://127.0.0.1:8001/`
 - OpenAPI: `http://127.0.0.1:8001/docs`
 - Health: `http://127.0.0.1:8001/healthz`
+- Readiness: `http://127.0.0.1:8001/readyz`
 - Prometheus metrics: `http://127.0.0.1:8001/metrics`
 
 ### Demo accounts
@@ -196,6 +197,8 @@ All business endpoints except login require a bearer token. Write endpoints use 
 
 | Method and path | Purpose |
 | --- | --- |
+| `GET /healthz` | Dependency-free process liveness |
+| `GET /readyz` | Database readiness and, outside Demo mode, Redis broker readiness |
 | `POST /api/v1/auth/login` | Exchange demo credentials for a JWT |
 | `GET /api/v1/auth/me` | Read the authenticated user and role |
 | `GET /api/v1/experiments` | List synthetic experiments and funnel summaries |

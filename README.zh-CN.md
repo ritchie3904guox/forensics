@@ -138,6 +138,7 @@ docker compose ps
 - 业务控制台：`http://127.0.0.1:8001/`
 - OpenAPI：`http://127.0.0.1:8001/docs`
 - 健康检查：`http://127.0.0.1:8001/healthz`
+- 就绪检查：`http://127.0.0.1:8001/readyz`
 - Prometheus 指标：`http://127.0.0.1:8001/metrics`
 
 ### 演示账号
@@ -196,6 +197,8 @@ LLM 模式需配置 `LLM_API_KEY`、`LLM_API_BASE` 和 `LLM_MODEL`。IQL 模式�
 
 | 方法与路径 | 作用 |
 | --- | --- |
+| `GET /healthz` | 不访问外部依赖的进程存活检查 |
+| `GET /readyz` | 检查数据库；非 Demo 模式同时检查 Redis Broker |
 | `POST /api/v1/auth/login` | 使用演示账号换取 JWT |
 | `GET /api/v1/auth/me` | 查询当前用户与角色 |
 | `GET /api/v1/experiments` | 查询合成实验和漏斗摘要 |

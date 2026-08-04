@@ -53,16 +53,16 @@
 
 版本审计以源码而不是设计文档为准，当前存在以下公开偏差：
 
-1. API 已提供 `/healthz`，但尚未提供区分数据库/队列可用性的独立 `/readyz`。Compose 通过依赖健康检查和迁移成功条件控制启动，但正式编排环境仍应补充 readiness probe。
-2. 默认混合检索为可离线复现的确定性 dense encoder/reranker；BGE 工厂存在，但 Qdrant 不是默认检索路径。MinIO/Qdrant 在 Compose 中作为可替换基础设施边界保留。
-3. Demo API 会同步派发本次 Outbox 以减少演示依赖，同时仓库提供 Celery Worker。真实异步生产接入应只由 Worker 消费并结合独立调度/监控。
-4. 所有暂停和回滚动作均为模拟执行；仓库没有真实企业实验平台写权限。
+1. 默认混合检索为可离线复现的确定性 dense encoder/reranker；BGE 工厂存在，但 Qdrant 不是默认检索路径。MinIO/Qdrant 在 Compose 中作为可替换基础设施边界保留。
+2. Demo API 会同步派发本次 Outbox 以减少演示依赖，同时仓库提供 Celery Worker。真实异步生产接入应只由 Worker 消费并结合独立调度/监控。
+3. 所有暂停和回滚动作均为模拟执行；仓库没有真实企业实验平台写权限。
 
-第 1 项将在最终交付验收前作为独立补齐步骤处理；第 2–4 项属于当前项目明确披露的范围边界。
+以上三项属于当前项目明确披露的范围边界，不作为最终验收前的隐藏缺口。
 
 ## 5. 审计后已补齐项目
 
 - SFT/LoRA/DPO 工具数据已从旧科研目录迁移为 10 类 ExperimentOps 动作。40 条案例按 action 分层切分，记录带合成数据与 Schema 版本标签；暂停/回滚不在动作空间，危险请求使用人工升级。专项测试 `8 passed`，固定 seed 数据生成和 dry-run 三阶段报告成功。对应模块使用独立 commit 提交。
+- 已增加独立 `/readyz`：始终检查数据库，非 Demo 模式额外检查 Redis Broker；失败返回 503 和脱敏依赖状态，Compose API healthcheck 已切换到 readiness。专项测试 `5 passed`，对应模块使用独立 commit 提交。
 
 ## 6. 每次提交前检查
 

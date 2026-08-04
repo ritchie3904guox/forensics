@@ -146,6 +146,7 @@ RAG 只用于补充诊断证据，不能成为高风险动作的唯一依据，�
 ## 10. 可观测与安全
 
 - 每个 HTTP 请求具有 `X-Trace-ID`，并输出不包含授权头的结构化 JSON 日志。
+- `/healthz` 只表示进程存活；`/readyz` 检查数据库，非 Demo 模式同时检查 Redis Broker，并在失败时返回 503。
 - `/metrics` 暴露请求量/耗时、调查创建、策略降级和审批决策指标。
 - JWT 区分 operator、analyst、approver。
 - 写接口使用 `Idempotency-Key`；审批使用角色、幂等键和乐观版本三重约束。

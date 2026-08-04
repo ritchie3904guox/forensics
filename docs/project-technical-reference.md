@@ -177,6 +177,8 @@ Celery 设置 late acknowledgement。调查事件首先写 `InvestigationEventRe
 
 `/metrics` 输出 Prometheus 文本。日志包含 trace、method、route、status 和 duration，不记录认证凭据。
 
+`backend/app/readiness.py` 区分 liveness 与 readiness：`/healthz` 不访问依赖；`/readyz` 始终执行数据库 `SELECT 1`，非 Demo 模式额外执行带 1 秒连接/读取超时的 Redis `PING`。探针只返回 `ready`、`unavailable` 或 `not_required`，不把异常或连接 URL 暴露给客户端。
+
 ## 15. 离线 IQL
 
 `backend/app/agentic_rl.py` 包含 Gym 风格环境、离线轨迹、IQL 网络、训练、checkpoint 保存/加载和策略套件评测。状态包含调查覆盖、显著性、SRM、分群、发布、反馈、业务事件、预算、重复调用和审批状态。

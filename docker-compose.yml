@@ -48,7 +48,7 @@ services:
     volumes:
       - ./models:/models
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz')"]
       interval: 15s
       timeout: 5s
       retries: 10

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.10+, FastAPI, Pydantic, SQLAlchemy, MySQL/SQLite, Redis, Qdrant, MinIO, PyTorch, native HTML/CSS/JavaScript, pytest.
 
-**Execution status (2026-08-04):** Implementation is on `codex/experiment-ops-agent`, based on `aa6d9ba`. Completed work and verification evidence are recorded in [`docs/development-history.md`](../../development-history.md). A distinct readiness probe remains open before final delivery verification.
+**Execution status (2026-08-04):** Implementation is on `codex/experiment-ops-agent`, based on `aa6d9ba`. Completed work and verification evidence are recorded in [`docs/development-history.md`](../../development-history.md). Feature implementation is complete; final delivery verification remains open.
 
 ## Global Constraints
 
@@ -80,7 +80,7 @@
 ### Task 9: Packaging, Observability, and Delivery
 
 - [x] Add migrations/configuration, worker service, `/healthz`, structured trace IDs, and metrics.
-- [ ] Add a distinct readiness probe for orchestrated non-demo deployment.
+- [x] Add a distinct readiness probe for database and non-demo Redis Broker availability.
 - [x] Rewrite README, architecture, user manual, and deployment guide with honest synthetic-data claims.
 - [ ] Run compileall, full pytest, Docker configuration validation, and a deterministic smoke scenario.
 - [ ] Commit with `Prepare ExperimentOps delivery`.

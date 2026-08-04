@@ -4,6 +4,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
+from typing import Protocol
 from uuid import uuid4
 
 import jwt
@@ -35,6 +36,7 @@ from app.investigation_service import (
 )
 from app.outbox import OutboxDispatcher
 from app.policy_runtime import InvestigationPolicyRouter
+from app.readiness import ReadinessProbe, ReadinessReport
 from app.observability import (
     APPROVAL_DECISIONS,
     INVESTIGATIONS,
@@ -43,6 +45,10 @@ from app.observability import (
     observe_http,
 )
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+
+class ReadinessProbeLike(Protocol):
+    def check(self) -> ReadinessReport: ...
 
 
 def create_experiment_app(
@@ -56,7 +62,9 @@ def create_experiment_app(
     llm_api_key: str = "",
     llm_api_base: str = "https://api.deepseek.com",
     llm_model: str = "deepseek-chat",
+    redis_url: str = "",
     auto_create_schema: bool | None = None,
+    readiness_probe: ReadinessProbeLike | None = None,
 ) -> FastAPI:
     if agent_policy not in {"heuristic", "iql", "llm"}:
         raise ValueError(f"Unsupported AGENT_POLICY: {agent_policy}")
@@ -69,6 +77,11 @@ def create_experiment_app(
     )
     investigation_service = InvestigationService(store, policy_router=policy_router)
     outbox_dispatcher = OutboxDispatcher(store, investigation_service)
+    resolved_readiness_probe = readiness_probe or ReadinessProbe(
+        store,
+        redis_url=redis_url,
+        require_queue=not demo_mode,
+    )
     bearer = HTTPBearer(auto_error=False)
 
     @asynccontextmanager
@@ -90,6 +103,7 @@ def create_experiment_app(
     app.state.demo_mode = demo_mode
     app.state.outbox_dispatcher = outbox_dispatcher
     app.state.agent_policy = agent_policy
+    app.state.readiness_probe = resolved_readiness_probe
     static_dir = static_directory or Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
@@ -171,6 +185,19 @@ def create_experiment_app(
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": "experiment-ops-agent", "version": "0.3.0"}
+
+    @app.get("/readyz")
+    async def readyz(request: Request) -> JSONResponse:
+        report = request.app.state.readiness_probe.check()
+        return JSONResponse(
+            status_code=200 if report.ready else 503,
+            content={
+                "status": "ready" if report.ready else "not_ready",
+                "service": "experiment-ops-agent",
+                "checks": report.checks,
+                "trace_id": request.state.trace_id,
+            },
+        )
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics() -> Response:

@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from pwdlib import PasswordHash
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, delete, func, select
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, delete, func, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from app.experiment_statistics import compare_conversion_rates
@@ -247,6 +247,10 @@ class ExperimentStore:
 
     def init_schema(self) -> None:
         ExperimentBase.metadata.create_all(self.engine)
+
+    def ping(self) -> None:
+        with self.engine.connect() as connection:
+            connection.execute(text("SELECT 1")).scalar_one()
 
     def seed_if_empty(self) -> int:
         with self.session_factory() as db:
