@@ -228,7 +228,7 @@ backend/
   tests/                    单元、API、Agent、可靠性与安全测试
 docs/superpowers/specs/     已冻结的产品设计
 docs/superpowers/plans/     实施计划与版本控制规则
-experiments/tool_use_alignment/ 隔离保留的旧 SFT/LoRA/DPO 原型
+experiments/tool_use_alignment/ 可选 ExperimentOps SFT/LoRA/DPO 数据管线
 ```
 
 ## 测试
@@ -243,7 +243,7 @@ docker compose config --quiet
 
 ## 可选 SFT/LoRA 与 DPO
 
-`experiments/tool_use_alignment/` 当前仍是隔离保留的旧工具选择训练原型。它包含 SFT LoRA 与 DPO 脚本，但尚未把工具目录改造成增长诊断工具，也没有接入 ExperimentOps 运行时，因此不能作为已完成的项目能力介绍。主线验收保持 CPU 可运行且无需微调。
+`experiments/tool_use_alignment/` 会确定性生成 ExperimentOps 动作选择的合成数据，用于可选 SFT LoRA 与 DPO。工具目录覆盖八个只读诊断动作、人工升级和安全结束，明确不包含暂停/回滚。训练脚本不参与运行时授权，只用于展示结构化动作对齐；主线 CPU 验收无需微调。dry-run 仅验证数据与评测管线，模型效果必须以真实 GPU 评测为准。
 
 ## 当前范围与限制
 

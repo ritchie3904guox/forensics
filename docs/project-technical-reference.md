@@ -205,4 +205,4 @@ docker compose config --quiet
 
 ## 17. 可选 SFT/LoRA/DPO
 
-`experiments/tool_use_alignment/` 当前是与主应用隔离的旧工具选择训练原型，尚未迁移到 ExperimentOps 增长诊断工具目录，也不应作为当前产品能力介绍。训练依赖位于 `backend/pyproject.toml` 的 `training` extra，不是主线 CPU 验收条件，也不参与高风险动作授权。
+`experiments/tool_use_alignment/` 使用 40 条确定性合成案例生成 ExperimentOps SFT/LoRA/DPO 数据：八个只读诊断动作、`escalate_investigation` 和 `finalize_investigation` 各四条，按 action 分层切分为 30 条训练与 10 条评测。每条记录包含 `domain=experimentops`、`synthetic_data=true` 和 Schema 版本。暂停/回滚不在目录内，高风险请求的 chosen action 必须是人工升级。训练依赖位于 `backend/pyproject.toml` 的 `training` extra，不是主线 CPU 验收条件，也不参与运行时授权。

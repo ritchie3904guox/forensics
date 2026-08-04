@@ -228,7 +228,7 @@ backend/
   tests/                    unit, API, agent, reliability, and security tests
 docs/superpowers/specs/     frozen product design
 docs/superpowers/plans/     implementation plan and commit workflow
-experiments/tool_use_alignment/ isolated legacy SFT/LoRA/DPO prototype
+experiments/tool_use_alignment/ optional ExperimentOps SFT/LoRA/DPO data pipeline
 ```
 
 ## Tests
@@ -243,7 +243,7 @@ The suite covers deterministic generation, statistics, tool schemas, agent scena
 
 ## Optional SFT/LoRA and DPO work
 
-`experiments/tool_use_alignment/` currently remains an isolated legacy tool-selection prototype. Its SFT LoRA and DPO scripts are not wired into the ExperimentOps runtime and its tool catalog has not yet been retargeted to growth diagnostics. Do not present it as a completed ExperimentOps capability. The main acceptance path is CPU-capable and works without fine-tuning.
+`experiments/tool_use_alignment/` generates deterministic synthetic ExperimentOps action-selection data for optional SFT LoRA and DPO. Its catalog mirrors eight read-only diagnostics plus human escalation and safe finalization, and deliberately excludes pause/rollback actions. The scripts are not wired into runtime authorization: they demonstrate structured action alignment, while the main CPU acceptance path works without fine-tuning. Dry-run metrics validate the pipeline only; model-quality claims require a real GPU evaluation.
 
 ## Scope and limitations
 

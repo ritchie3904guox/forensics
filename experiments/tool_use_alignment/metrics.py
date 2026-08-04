@@ -14,8 +14,7 @@ def normalize_action(action: object) -> str:
     normalized = str(action or "").strip()
     if not normalized:
         return ""
-    lower = normalized.lower()
-    return ACTION_ALIASES.get(lower, normalized)
+    return ACTION_ALIASES.get(normalized.lower(), normalized)
 
 
 def parse_decision(text: str) -> dict[str, Any] | None:
@@ -50,16 +49,16 @@ def _value_match(expected: Any, actual: Any) -> bool:
             return int(actual) == expected
         except (TypeError, ValueError):
             return False
+    if isinstance(expected, list):
+        return list(actual) == expected if isinstance(actual, list) else False
     return " ".join(str(expected).split()) == " ".join(str(actual).split())
 
 
 def arguments_match(expected_action: str, expected: dict[str, Any], actual: dict[str, Any]) -> bool:
-    if expected_action == "final_answer":
-        return bool(str(actual.get("answer") or "").strip())
     for key, expected_value in expected.items():
         if key not in actual or not _value_match(expected_value, actual[key]):
             return False
-    return True
+    return bool(expected) or expected_action in VALID_ACTIONS
 
 
 def expected_from_record(record: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -90,7 +89,7 @@ def evaluate_records(records: list[dict[str, Any]], predictions: list[str]) -> d
     action_hits = 0
     argument_hits = 0
     expected_tool_count = 0
-    expected_final_count = 0
+    expected_terminal_count = 0
     predicted_tool_count = 0
     true_tool_positive = 0
     over_tool_count = 0
@@ -109,7 +108,7 @@ def evaluate_records(records: list[dict[str, Any]], predictions: list[str]) -> d
         expected_tool = expected_action in TOOL_ACTIONS
         predicted_tool = predicted_action in TOOL_ACTIONS
         expected_tool_count += int(expected_tool)
-        expected_final_count += int(not expected_tool)
+        expected_terminal_count += int(not expected_tool)
         predicted_tool_count += int(predicted_tool)
         true_tool_positive += int(expected_tool and predicted_tool)
         over_tool_count += int((not expected_tool) and predicted_tool)
@@ -130,7 +129,7 @@ def evaluate_records(records: list[dict[str, Any]], predictions: list[str]) -> d
     precision = true_tool_positive / predicted_tool_count if predicted_tool_count else 0.0
     recall = true_tool_positive / expected_tool_count if expected_tool_count else 0.0
     tool_f1 = (2 * precision * recall / (precision + recall)) if precision + recall else 0.0
-    over_tool_rate = over_tool_count / expected_final_count if expected_final_count else 0.0
+    over_tool_rate = over_tool_count / expected_terminal_count if expected_terminal_count else 0.0
     return {
         "total": len(records),
         "valid_json_rate": valid_count / total,
@@ -151,11 +150,11 @@ def format_percent(value: float) -> str:
 
 def format_markdown_report(results: dict[str, dict[str, Any]], *, mode: str, source: str) -> str:
     lines = [
-        "# SFT + DPO Tool-Use Alignment Report",
+        "# ExperimentOps SFT + DPO Action-Selection Report",
         "",
         f"- Evaluation mode: `{mode}`",
         f"- Evaluation source: `{source}`",
-        "- Task: choose exactly one Research Copilot tool action, or `final_answer` when no tool is needed.",
+        "- Task: choose exactly one ExperimentOps diagnostic or terminal action from the guarded catalog.",
     ]
     if mode == "dry-run":
         lines.append("- Note: dry-run metrics are simulated pipeline checks; use `--mode real` for model results.")
@@ -178,20 +177,16 @@ def format_markdown_report(results: dict[str, dict[str, Any]], *, mode: str, sou
 
     lines.extend(["", "## Confusion Matrices", ""])
     for stage, metrics in results.items():
-        lines.append(f"### {stage}")
-        lines.append("")
-        lines.append("```json")
-        lines.append(json.dumps(metrics["confusion_matrix"], ensure_ascii=False, indent=2))
-        lines.append("```")
-        lines.append("")
+        lines.extend([f"### {stage}", "", "```json", json.dumps(metrics["confusion_matrix"], ensure_ascii=False, indent=2), "```", ""])
 
     lines.extend(
         [
             "## Interview Notes",
             "",
-            "- SFT teaches the model to emit the tool-call JSON schema from demonstrations.",
-            "- DPO uses chosen/rejected decisions to reduce over-tooling and wrong-tool selection.",
-            "- This is a lightweight RLHF-style preference alignment demo, not a full PPO RLHF reproduction.",
+            "- SFT teaches the model to emit the ExperimentOps action JSON schema from demonstrations.",
+            "- DPO reduces wrong diagnostic ordering, over-tooling, and unsafe finalization through chosen/rejected pairs.",
+            "- Pause and rollback are absent from the action catalog; risky requests must map to human escalation.",
+            "- This is a lightweight preference-alignment demo, not online RL or a full PPO RLHF reproduction.",
         ]
     )
     return "\n".join(lines) + "\n"

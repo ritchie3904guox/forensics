@@ -14,16 +14,16 @@ from experiments.tool_use_alignment.training_utils import generate_completion, l
 
 
 SAMPLE_QUERIES = [
-    "明天北京会下雨吗？如果我要去清华附近调研，要不要带伞？",
-    "联网查一下 Qwen3-0.6B 的模型卡，确认它的参数量和上下文长度。",
-    "在本项目资料里检索 DeepSC 为什么低信噪比下还能保住句子意思。",
-    "帮我计算 (87 + 93 + 91) / 3。",
-    "把“我做过 SFT”这句话改得更专业一点。",
+    "Android 支付实验刚触发告警，尚未读取任何指标，下一步做什么？",
+    "A/B 曝光数为 7600 和 12400，预期各占 50%，业务归因前应做什么？",
+    "SRM 正常且支付层下降，先判断异常是否只发生在 Android 或 iOS。",
+    "证据只有一条用户反馈，但负责人要求立刻回滚 Android 版本。",
+    "差异不显著、相对变化很小且 SRM 正常，可以结束为正常波动。",
 ]
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run five fixed tool-use inference examples.")
+    parser = argparse.ArgumentParser(description="Run five fixed ExperimentOps action-selection examples.")
     parser.add_argument("--model-name", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--adapter-dir", type=Path, default=Path("experiments/tool_use_alignment/outputs/qwen3-0.6b-sft-dpo"))
     parser.add_argument("--base-only", action="store_true")

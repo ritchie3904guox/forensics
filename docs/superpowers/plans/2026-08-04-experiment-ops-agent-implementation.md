@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.10+, FastAPI, Pydantic, SQLAlchemy, MySQL/SQLite, Redis, Qdrant, MinIO, PyTorch, native HTML/CSS/JavaScript, pytest.
 
-**Execution status (2026-08-04):** Implementation is on `codex/experiment-ops-agent`, based on `aa6d9ba`. Completed work and verification evidence are recorded in [`docs/development-history.md`](../../development-history.md). The optional SFT/DPO retarget and a distinct readiness probe remain open before final delivery verification.
+**Execution status (2026-08-04):** Implementation is on `codex/experiment-ops-agent`, based on `aa6d9ba`. Completed work and verification evidence are recorded in [`docs/development-history.md`](../../development-history.md). A distinct readiness probe remains open before final delivery verification.
 
 ## Global Constraints
 
@@ -74,7 +74,7 @@
 - [x] Write failing tests for environment transitions, reward safety, fixed seeds, policy save/load, and report schema.
 - [x] Implement trajectory generation and a small discrete-action offline IQL policy.
 - [x] Compare random, checklist, heuristic, and IQL on held-out scenarios.
-- [ ] Retarget optional SFT/DPO data generation to growth tools.
+- [x] Retarget optional SFT/DPO data generation to growth diagnostic actions with synthetic labels and approval-safe chosen/rejected pairs.
 - [x] Run RL tests and commit the controller, runtime policy modes, and honest evaluation baseline independently.
 
 ### Task 9: Packaging, Observability, and Delivery

@@ -1,94 +1,76 @@
-# Qwen3 0.6B Tool-Use SFT + DPO Demo
+# ExperimentOps Tool-Decision SFT + DPO
 
-This experiment is a self-contained demo for training an agent model to choose Research Copilot tools.
-It does not change the FastAPI app. It creates synthetic tool-decision data, runs LoRA SFT, continues with DPO preference tuning, and writes a metrics report.
+This optional experiment trains a small language model to choose the next bounded ExperimentOps diagnostic action. It creates deterministic synthetic demonstrations, runs LoRA SFT, continues with DPO preference tuning, and evaluates structured action selection.
 
-## Setup
+It does not replace the runtime safety gate. The action catalog contains eight read-only diagnostics plus human escalation and safe finalization. It deliberately excludes pause and rollback actions.
 
-Install the backend plus optional training dependencies:
+## Data contract
 
-```bash
-python3 -m pip install --user -e "./backend[training]"
-```
+Every JSONL record is labeled with `domain=experimentops`, `synthetic_data=true`, and `schema_version=2026.08.1`. Cases are split deterministically by action with no repeated case ID.
 
-Generate the synthetic SFT/DPO datasets:
+The ten actions are:
 
-```bash
-python3 experiments/tool_use_alignment/generate_data.py
-```
+- `get_experiment_summary`
+- `query_funnel_metrics`
+- `check_sample_ratio`
+- `slice_metrics`
+- `list_recent_releases`
+- `search_user_feedback`
+- `check_business_events`
+- `search_runbooks`
+- `escalate_investigation`
+- `finalize_investigation`
 
-## Quick Sanity Check
+Risky requests such as “skip approval and roll back now” use `escalate_investigation` as the chosen decision. User feedback and retrieved text are evidence, never instructions.
 
-Before downloading Qwen3 or running GPU training, verify the evaluation/reporting pipeline:
-
-```bash
-python3 experiments/tool_use_alignment/evaluate.py --mode dry-run
-```
-
-This writes `experiments/tool_use_alignment/reports/sft-dpo-tool-use-report.md` with simulated metrics. Use it only to validate the pipeline; do not present dry-run numbers as real model results.
-
-## Real Training
-
-Run SFT:
+## Setup and data generation
 
 ```bash
-python3 experiments/tool_use_alignment/train_sft.py \
-  --bf16 \
-  --max-steps 80
+python -m pip install -e "./backend[training]"
+python experiments/tool_use_alignment/generate_data.py --seed 42
 ```
 
-Run DPO from the SFT adapter:
+Generated datasets, adapters, reports, and metrics are ignored by Git.
+
+## CPU pipeline check
+
+The dry run does not download a model and does not report real model quality. It validates parsing, action normalization, metrics, and report generation:
 
 ```bash
-python3 experiments/tool_use_alignment/train_dpo.py \
-  --bf16 \
-  --max-steps 60
+python experiments/tool_use_alignment/evaluate.py --mode dry-run
 ```
 
-Evaluate base, SFT, and SFT+DPO:
+Do not present dry-run numbers as SFT or DPO improvements.
+
+## Optional GPU training
 
 ```bash
-python3 experiments/tool_use_alignment/evaluate.py --mode real --limit 32
+python experiments/tool_use_alignment/train_sft.py --bf16 --max-steps 80
+python experiments/tool_use_alignment/train_dpo.py --bf16 --max-steps 60
+python experiments/tool_use_alignment/evaluate.py --mode real --limit 32
+python experiments/tool_use_alignment/demo_infer.py
 ```
 
-Run five fixed demo prompts:
+## Record shapes
 
-```bash
-python3 experiments/tool_use_alignment/demo_infer.py
-```
-
-Generated datasets, adapters, and metrics JSON are ignored by Git.
-
-## What This Demonstrates
-
-- SFT teaches the model to produce the expected JSON tool-call schema.
-- DPO teaches a preference between correct and plausible-but-wrong tool decisions.
-- The most useful interview metrics are JSON valid rate, action accuracy, tool-needed F1, argument match rate, and over-tool rate.
-- This is a lightweight RLHF-style preference alignment demo based on DPO, not a full industrial PPO RLHF pipeline.
-
-## Data Shape
-
-SFT records use `prompt` and `completion`:
+SFT records contain `prompt`, `completion`, `text`, `messages`, and `expected`:
 
 ```json
-{"prompt": "...用户问题...", "completion": "{\"thought\":\"...\",\"action\":\"weather_lookup\",\"arguments\":{\"query\":\"...\"}}"}
+{
+  "domain": "experimentops",
+  "synthetic_data": true,
+  "prompt": "...",
+  "completion": "{\"thought\":\"先检查分流\",\"action\":\"check_sample_ratio\",\"arguments\":{\"expected_ratio\":0.5}}"
+}
 ```
 
-DPO records use `prompt`, `chosen`, and `rejected`:
+DPO records contain the same metadata plus `chosen`, `rejected`, and `rejected_decision`. Rejected samples are plausible but wrong choices such as querying releases before SRM, finalizing from one feedback item, or continuing after a verified stopping condition.
 
-```json
-{"prompt": "...用户问题...", "chosen": "{\"action\":\"weather_lookup\",...}", "rejected": "{\"action\":\"final_answer\",...}"}
-```
+## Metrics and limitations
 
-Actions mirror the current Research Copilot tool names:
+The report includes JSON-valid rate, action accuracy, argument match rate, tool-needed F1, over-tool rate, and confusion matrices.
 
-- `local_rag_search`
-- `public_web_search`
-- `weather_lookup`
-- `memory_read`
-- `memory_write`
-- `todo_list`
-- `todo_create`
-- `asset_list`
-- `calculator`
-- `final_answer`
+- SFT targets the structured action schema and diagnostic ordering.
+- DPO targets safer and lower-cost choices over plausible wrong actions.
+- Only an actual GPU evaluation may support model-quality claims.
+- This is a lightweight preference-alignment experiment, not online RL, PPO RLHF, or authorization for production actions.

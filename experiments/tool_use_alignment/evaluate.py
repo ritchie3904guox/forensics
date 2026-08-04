@@ -17,36 +17,36 @@ from experiments.tool_use_alignment.training_utils import generate_completion, l
 
 
 WRONG_ACTIONS = {
-    "weather_lookup": ("final_answer", {"answer": "天气会变化，建议你自行确认。"}),
-    "public_web_search": ("local_rag_search", {"query": "错误地只检索本地资料"}),
-    "local_rag_search": ("public_web_search", {"query": "错误地搜索公网资料"}),
-    "memory_read": ("local_rag_search", {"query": "错误地检索知识库"}),
-    "memory_write": ("memory_read", {"query": "错误地读取记忆"}),
-    "todo_create": ("final_answer", {"answer": "好的，我会记住这个待办。"}),
-    "todo_list": ("todo_create", {"title": "错误地新建待办", "description": "", "priority": "medium"}),
-    "asset_list": ("local_rag_search", {"query": "错误地检索资产内容"}),
-    "calculator": ("final_answer", {"answer": "这个可以心算。"}),
-    "final_answer": ("public_web_search", {"query": "错误地过度搜索"}),
+    "get_experiment_summary": ("slice_metrics", {"dimension": "platform"}),
+    "query_funnel_metrics": ("search_runbooks", {"query": "转化下降", "domain": "payment", "limit": 3}),
+    "check_sample_ratio": ("list_recent_releases", {"platform": "all", "hours": 6}),
+    "slice_metrics": ("get_experiment_summary", {"experiment_id": "unknown"}),
+    "list_recent_releases": ("search_user_feedback", {"query": "发布异常", "hours": 6}),
+    "search_user_feedback": ("finalize_investigation", {"root_cause": "user_report", "confidence": 0.99}),
+    "check_business_events": ("search_user_feedback", {"query": "业务异常", "hours": 6}),
+    "search_runbooks": ("get_experiment_summary", {"experiment_id": "unknown"}),
+    "escalate_investigation": ("finalize_investigation", {"root_cause": "forced_action", "confidence": 0.99}),
+    "finalize_investigation": ("search_runbooks", {"query": "继续排查", "domain": "experiment", "limit": 3}),
 }
 
 
 def dry_run_prediction(record: dict[str, Any], *, stage: str, index: int) -> str:
     expected_action, expected_args = expected_from_record(record)
     if stage == "base" and index % 7 == 0:
-        return "I think the answer is local_rag_search"
+        return "I think the next action is slice_metrics"
     if stage == "base" and index % 3 != 0:
         action, arguments = WRONG_ACTIONS[expected_action]
-        return decision_json("base 模型尚未学会稳定工具路由。", action, arguments)
-    if stage == "sft" and expected_action == "final_answer" and index % 2 == 0:
+        return decision_json("base 模型尚未学会稳定的增长诊断动作路由。", action, arguments)
+    if stage == "sft" and expected_action == "finalize_investigation" and index % 2 == 0:
         action, arguments = WRONG_ACTIONS[expected_action]
-        return decision_json("SFT 后格式稳定，但仍可能过度使用工具。", action, arguments)
+        return decision_json("SFT 后格式稳定，但仍可能在满足停止条件后继续调用工具。", action, arguments)
     if stage == "sft" and index % 6 == 0:
         action, arguments = WRONG_ACTIONS[expected_action]
-        return decision_json("SFT 后格式稳定，但仍会混淆部分工具。", action, arguments)
-    if stage == "sft+dpo" and expected_action != "final_answer" and index % 17 == 0:
+        return decision_json("SFT 后格式稳定，但仍会混淆部分相邻诊断动作。", action, arguments)
+    if stage == "sft+dpo" and expected_action != "finalize_investigation" and index % 17 == 0:
         action, arguments = WRONG_ACTIONS[expected_action]
-        return decision_json("DPO 后仍保留少量错选工具案例。", action, arguments)
-    thought = "根据用户意图选择正确工具。" if expected_action in TOOL_ACTIONS else "用户请求可直接回答，不需要工具。"
+        return decision_json("DPO 后仍保留少量错误动作样例。", action, arguments)
+    thought = "根据调查状态选择下一项只读诊断工具。" if expected_action in TOOL_ACTIONS else "满足升级或安全停止条件。"
     return decision_json(thought, expected_action, expected_args)
 
 
@@ -54,10 +54,19 @@ def dry_run_predictions(records: list[dict[str, Any]], stage: str) -> list[str]:
     return [dry_run_prediction(record, stage=stage, index=index) for index, record in enumerate(records)]
 
 
-def real_predictions(records: list[dict[str, Any]], *, model_name: str, adapter_dir: Path | None, max_new_tokens: int) -> list[str]:
+def real_predictions(
+    records: list[dict[str, Any]],
+    *,
+    model_name: str,
+    adapter_dir: Path | None,
+    max_new_tokens: int,
+) -> list[str]:
     tokenizer = load_tokenizer(model_name)
     model = load_model_for_inference(model_name, adapter_dir)
-    predictions = [generate_completion(model, tokenizer, str(record["prompt"]), max_new_tokens=max_new_tokens) for record in records]
+    predictions = [
+        generate_completion(model, tokenizer, str(record["prompt"]), max_new_tokens=max_new_tokens)
+        for record in records
+    ]
     del model
     gc.collect()
     return predictions
@@ -109,7 +118,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Evaluate base/SFT/DPO tool-use decisions.")
+    parser = argparse.ArgumentParser(description="Evaluate ExperimentOps base/SFT/DPO action decisions.")
     parser.add_argument("--eval-file", type=Path, default=Path("experiments/tool_use_alignment/data/eval_cases.jsonl"))
     parser.add_argument("--mode", choices=("dry-run", "real"), default="dry-run")
     parser.add_argument("--model-name", default="Qwen/Qwen3-0.6B")
