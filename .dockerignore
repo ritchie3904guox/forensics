@@ -12,6 +12,9 @@ __pycache__
 .coverage
 node_modules
 .env
+deploy/single-vm/.env
+deploy/single-vm/backups
+deploy/single-vm/certs
 data
 models
 .codex
