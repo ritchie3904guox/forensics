@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from app.experiment_auth import create_access_token, decode_access_token
+from app.experiment_schemas import (
+    AlertResponse,
+    DemoResetResponse,
+    ExperimentResponse,
+    InvestigationResponse,
+    LoginRequest,
+    TokenResponse,
+    UserResponse,
+)
+from app.experiment_store import ExperimentStore, UserRecord
+
+
+def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool) -> FastAPI:
+    store = ExperimentStore(database_url)
+    bearer = HTTPBearer(auto_error=False)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        store.init_schema()
+        store.seed_if_empty()
+        app.state.store = store
+        yield
+
+    app = FastAPI(
+        title="ExperimentOps Agent API",
+        version="0.3.0",
+        description="Synthetic, auditable growth-experiment incident investigation agent.",
+        lifespan=lifespan,
+    )
+    app.state.store = store
+    app.state.jwt_secret = jwt_secret
+    app.state.demo_mode = demo_mode
+
+    @app.middleware("http")
+    async def trace_middleware(request: Request, call_next):
+        request.state.trace_id = request.headers.get("X-Trace-ID") or f"trace_{uuid4().hex[:20]}"
+        response = await call_next(request)
+        response.headers["X-Trace-ID"] = request.state.trace_id
+        return response
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        code = "forbidden" if exc.status_code == 403 else "unauthorized" if exc.status_code == 401 else "request_error"
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"code": code, "message": str(exc.detail), "trace_id": request.state.trace_id},
+        )
+
+    def current_user(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    ) -> UserRecord:
+        if credentials is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+        try:
+            payload = decode_access_token(credentials.credentials, request.app.state.jwt_secret)
+        except jwt.PyJWTError as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
+        user = request.app.state.store.get_user(str(payload.get("sub", "")))
+        if not user:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown user")
+        return user
+
+    def require_roles(*roles: str):
+        def dependency(user: UserRecord = Depends(current_user)) -> UserRecord:
+            if user.role not in roles:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Role is not allowed")
+            return user
+
+        return dependency
+
+    @app.get("/", include_in_schema=False)
+    async def root() -> HTMLResponse:
+        return HTMLResponse("<h1>ExperimentOps Agent</h1><p>Synthetic growth experiment operations.</p>")
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok", "service": "experiment-ops-agent", "version": "0.3.0"}
+
+    @app.post("/api/v1/auth/login", response_model=TokenResponse)
+    async def login(payload: LoginRequest, request: Request) -> TokenResponse:
+        user = request.app.state.store.authenticate(payload.email, payload.password)
+        if not user:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+        return TokenResponse(access_token=create_access_token(user.id, user.role, request.app.state.jwt_secret))
+
+    @app.get("/api/v1/auth/me", response_model=UserResponse)
+    async def me(user: UserRecord = Depends(current_user)) -> UserResponse:
+        return UserResponse(id=user.id, email=user.email, display_name=user.display_name, role=user.role)
+
+    @app.get("/api/v1/experiments", response_model=list[ExperimentResponse])
+    async def experiments(_: UserRecord = Depends(current_user)) -> list[ExperimentResponse]:
+        return [ExperimentResponse.model_validate(item) for item in store.list_experiments()]
+
+    @app.get("/api/v1/alerts", response_model=list[AlertResponse])
+    async def alerts(_: UserRecord = Depends(current_user)) -> list[AlertResponse]:
+        return [AlertResponse.model_validate(item, from_attributes=True) for item in store.list_alerts()]
+
+    @app.post(
+        "/api/v1/alerts/{alert_id}/investigations",
+        response_model=InvestigationResponse,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    async def start_investigation(
+        alert_id: str,
+        user: UserRecord = Depends(require_roles("analyst", "approver")),
+        idempotency_key: str = Header(alias="Idempotency-Key", min_length=4, max_length=160),
+    ) -> InvestigationResponse:
+        try:
+            record = store.create_investigation(alert_id, user.id, idempotency_key, "heuristic")
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return InvestigationResponse.model_validate(record, from_attributes=True)
+
+    @app.get("/api/v1/investigations/{investigation_id}", response_model=InvestigationResponse)
+    async def investigation(investigation_id: str, _: UserRecord = Depends(current_user)) -> InvestigationResponse:
+        record = store.get_investigation(investigation_id)
+        if not record:
+            raise HTTPException(status_code=404, detail="Investigation not found")
+        return InvestigationResponse.model_validate(record, from_attributes=True)
+
+    @app.post("/api/v1/demo/reset", response_model=DemoResetResponse)
+    async def reset_demo(
+        request: Request,
+        _: UserRecord = Depends(require_roles("approver")),
+    ) -> DemoResetResponse:
+        if not request.app.state.demo_mode:
+            raise HTTPException(status_code=404, detail="Demo reset is disabled")
+        return DemoResetResponse(experiments=store.reset_demo())
+
+    return app
+
