@@ -38,6 +38,10 @@
 | `d8f90ed` | Readiness | 数据库与非 Demo Redis 依赖探针、503 脱敏状态、Compose healthcheck | 专项测试与 `/readyz` 验证 |
 | `b6a7250` | MySQL 启动兼容 | Alembic 环境 URL、外键强制回归、父子记录分阶段写入 | 全量 `92 passed`、MySQL `MySQLImpl` 迁移与启动 |
 | `bb706d0` | Docker 构建缓存 | 将依赖安装层与运行时代码层分离，避免源码变更重装 PyTorch | 首次构建成功、二次构建 4.1 秒且 8/8 层命中缓存 |
+| `7d474a6` | 单 VM 设计 | 冻结单宿主机 + 单 Linux VM 拓扑、网络、资源与故障边界 | 文档拓扑和现有 Compose 差异审计 |
+| `5f10ed8` | 单 VM 部署栈 | Nginx、隔离网络、VM Compose、环境模板、部署/检查/备份脚本和详细实施手册 | Compose/PowerShell 静态校验与端口发布断言 |
+| `02e9d0c` | 启动数据边界 | 分离 Demo reset 和 synthetic seed，首次初始化改为非破坏式 | 新增边界测试、全量 `97 passed` |
+| `466c0ff` | 发布边界加固 | 密钥、备份、模型移出 release，部署前强制 Nginx 校验，增加部署契约测试 | 契约 `5 passed`、全量 `102 passed`、Compose 解析 |
 
 本文件自身与实施计划状态更新将作为独立的“版本记录”提交，不与下一步功能补齐或最终验收混合。
 
@@ -83,7 +87,18 @@
 
 最终验收中发现并修复了 SQLite 未暴露的 MySQL 外键写入顺序问题，以及 Alembic 未读取 Compose `DATABASE_URL` 的问题；没有通过关闭外键或绕过迁移来规避失败。
 
-## 7. 每次提交前检查
+## 7. 单宿主机 + 单 VM 部署补充（2026-08-04）
+
+单 VM 方案采用 Windows 宿主机作为浏览器和运维入口，Linux VM 运行 Nginx、API、Worker、MySQL、Redis、MinIO 与 Qdrant。它是生产化单节点基线，不宣称分布式或高可用。
+
+- 发布包固定到 Git commit 并带 SHA-256；版本目录使用 `/opt/experimentops/releases/<commit>`。
+- 密钥配置保存在 `/etc/experimentops/single-vm.env`，备份保存在 `/var/backups/experimentops`，模型保存在 `/opt/experimentops/shared/models`，均不随 release 软链接切换。
+- 只有 Nginx 发布到 VM 的 Host-only 地址；MySQL、Redis、MinIO、Qdrant 不向宿主机发布端口。
+- `DEMO_MODE=false` 关闭自动建表和 reset；`SYNTHETIC_SEED_ON_START=true` 允许显式、非破坏式加载面试用 synthetic 数据。
+- 仓库级验收为全量 `102 passed`、Compose 拓扑契约 `5 passed`、编译和配置解析通过。
+- 当前本机 Docker daemon 未运行，因此本轮没有伪造“已在真实 VM 部署成功”的结论。Nginx 容器语法、migration、VM 内检查、宿主机访问、审批闭环、SSE、重启和备份恢复必须在真实 VM 中按 `docs/single-vm-deployment.md` 逐项执行。
+
+## 8. 每次提交前检查
 
 每个模块提交前执行与风险相称的检查：
 
