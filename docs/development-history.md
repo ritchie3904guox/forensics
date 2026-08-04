@@ -33,6 +33,11 @@
 | `da103a7` | 生产化加固 | Alembic、Prometheus、Trace、安全头、反馈防注入、迁移服务 | 全量 `82 passed`、Compose 校验 |
 | `a8dc0fc` | README | 中英文产品说明、真实评测数字、演示流程与边界 | API `9 passed`、链接/UTF-8/Compose 校验 |
 | `827e2a4` | 使用与部署文档 | 架构、用户手册、技术速查、部署指南和脚本提示 | API/安全 `13 passed`、链接/Compose 校验 |
+| `75a24e8` | 版本记录 | 模块提交台账、复现指标、公开偏差与提交前检查 | 文档差异与提交历史核对 |
+| `3360ee7` | 工具调用对齐 | 将 SFT/LoRA/DPO 数据生成与评测迁移到 ExperimentOps 10 动作空间 | `test_tool_use_alignment.py`、30/10 固定切分、dry-run |
+| `d8f90ed` | Readiness | 数据库与非 Demo Redis 依赖探针、503 脱敏状态、Compose healthcheck | 专项测试与 `/readyz` 验证 |
+| `b6a7250` | MySQL 启动兼容 | Alembic 环境 URL、外键强制回归、父子记录分阶段写入 | 全量 `92 passed`、MySQL `MySQLImpl` 迁移与启动 |
+| `bb706d0` | Docker 构建缓存 | 将依赖安装层与运行时代码层分离，避免源码变更重装 PyTorch | 首次构建成功、二次构建 4.1 秒且 8/8 层命中缓存 |
 
 本文件自身与实施计划状态更新将作为独立的“版本记录”提交，不与下一步功能补齐或最终验收混合。
 
@@ -64,7 +69,21 @@
 - SFT/LoRA/DPO 工具数据已从旧科研目录迁移为 10 类 ExperimentOps 动作。40 条案例按 action 分层切分，记录带合成数据与 Schema 版本标签；暂停/回滚不在动作空间，危险请求使用人工升级。专项测试 `8 passed`，固定 seed 数据生成和 dry-run 三阶段报告成功。对应模块使用独立 commit 提交。
 - 已增加独立 `/readyz`：始终检查数据库，非 Demo 模式额外检查 Redis Broker；失败返回 503 和脱敏依赖状态，Compose API healthcheck 已切换到 readiness。专项测试 `5 passed`，对应模块使用独立 commit 提交。
 
-## 6. 每次提交前检查
+## 6. 最终端到端验收（2026-08-04）
+
+本次验收在本机 Docker Desktop + Docker Compose 完成，不要求虚拟机。虚拟机部署属于可选的真实环境交付演练，不是仓库端到端正确性的前置条件。
+
+- 代码检查：`backend/app`、`backend/alembic`、`experiments/tool_use_alignment` 均通过 `compileall`；全量 pytest 为 `92 passed in 16.82s`；`git diff --check` 通过。
+- 迁移检查：全新临时 SQLite 数据库升级到 head 后包含 17 张表；Compose 空卷启动日志明确显示 `Context impl MySQLImpl`，迁移容器 `Exited (0)`。
+- 数据对齐检查：固定 seed 生成 30 条训练与 10 条评测案例，覆盖 10 个受限动作；全部标注为合成数据，动作空间不含 `pause_experiment`/`rollback_release`。dry-run 的 base/SFT/SFT+DPO 动作准确率为 0.3/0.8/0.9。
+- 真实 HTTP 闭环：不读取隐藏真值，按公开告警顺序检查到第 3 条时定位 `android_payment_regression`；调查包含 6 步、7 条证据，审批状态最终为 `executed`，`action_executed=true`、`recovery_verified=true`，SSE 同时包含 `approval.executed` 与 `investigation.completed`，反馈成功持久化。
+- Compose 状态：MySQL 与 Redis healthy，API `/healthz=ok`、`/readyz=ready`，Worker 成功连接 Redis，MinIO 初始化退出码 0，Qdrant 正常运行。本机 3306 已被其他程序占用，因此验收使用 `MYSQL_PORT=13306`；容器内部连接仍为 `mysql:3306`。
+- 浏览器验收：分析师可查看根因、调查步骤、证据和召回记忆，但审批按钮禁用；审批人可执行合成回滚并看到恢复验证通过。默认桌面布局无横向溢出，390px 视口切换为单列且 `scrollWidth == clientWidth`，前端 error 日志为 0。
+- 构建复现：优化后的 Dockerfile 首次完整构建成功；紧接着的第二次构建为 4.1 秒，全部 8 个构建层命中缓存。最终 API、Worker、Migrate 镜像重启后 readiness 未回退。
+
+最终验收中发现并修复了 SQLite 未暴露的 MySQL 外键写入顺序问题，以及 Alembic 未读取 Compose `DATABASE_URL` 的问题；没有通过关闭外键或绕过迁移来规避失败。
+
+## 7. 每次提交前检查
 
 每个模块提交前执行与风险相称的检查：
 
@@ -81,4 +100,4 @@ git status --short
 docker compose config --quiet
 ```
 
-最终交付检查将单独执行全量 pytest、Alembic 临时库升级、Docker 构建/健康检查和一条确定性调查审批闭环，并把当次输出记录在本文件，而不是复用旧测试结果。
+最终交付检查已按上一节记录完成。后续模块仍需重复执行与风险相称的测试，并继续保持独立提交。
