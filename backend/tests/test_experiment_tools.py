@@ -65,3 +65,18 @@ def test_unknown_tool_and_dimension_are_rejected() -> None:
         execute_tool(gateway, "delete_experiment", {})
     with pytest.raises(ValueError, match="Unsupported dimension"):
         execute_tool(gateway, "slice_metrics", {"dimension": "secret_label"})
+
+
+def test_runbook_tool_uses_hybrid_retrieval_and_returns_citations() -> None:
+    scenario = generate_scenario(ScenarioType.ANDROID_PAYMENT_REGRESSION, seed=3108, split="test")
+    gateway = ScenarioGateway(scenario)
+
+    observation = execute_tool(
+        gateway,
+        "search_runbooks",
+        {"query": "Android 新版本支付失败", "domain": "payment", "limit": 2},
+    )
+
+    assert observation.payload["items"][0]["document_id"] == "runbook_android_payment"
+    assert observation.payload["items"][0]["citations"]
+    assert observation.payload["retrieval_strategy"] == "metadata+bm25+dense+rrf+rerank"

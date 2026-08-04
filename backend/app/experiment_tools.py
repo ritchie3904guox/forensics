@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from app.experiment_domain import SyntheticScenario
+from app.knowledge_retrieval import HybridKnowledgeIndex, build_default_knowledge_index
 from app.experiment_statistics import compare_conversion_rates, sample_ratio_test
 
 
@@ -42,8 +43,9 @@ def tool_catalog() -> tuple[ToolSpec, ...]:
 
 
 class ScenarioGateway:
-    def __init__(self, scenario: SyntheticScenario):
+    def __init__(self, scenario: SyntheticScenario, knowledge_index: HybridKnowledgeIndex | None = None):
         self.scenario = scenario
+        self.knowledge_index = knowledge_index or build_default_knowledge_index()
 
     def experiment_summary(self) -> dict[str, Any]:
         comparison = compare_conversion_rates(
@@ -103,5 +105,34 @@ def execute_tool(gateway: ScenarioGateway, action: str, arguments: dict[str, Any
     if action == "check_business_events":
         return _observation(action, "business_event", "Loaded recent business and telemetry events.", {"items": gateway.business_events()})
     if action == "search_runbooks":
-        return _observation(action, "runbook", "Loaded diagnostic runbooks.", {"items": list(gateway.scenario.runbooks)})
+        query = str(arguments.get("query", "")).strip()
+        if not query:
+            raise ValueError("search_runbooks requires a non-empty query")
+        raw_limit = arguments.get("limit", 3)
+        if not isinstance(raw_limit, int):
+            raise ValueError("search_runbooks limit must be an integer")
+        filters = {"doc_type": "runbook"}
+        domain = str(arguments.get("domain", "")).strip()
+        if domain:
+            filters["domain"] = domain
+        results = gateway.knowledge_index.search(query, filters=filters, limit=raw_limit)
+        items = [
+            {
+                "document_id": result.document.id,
+                "title": result.document.title,
+                "version": result.document.version,
+                "source": result.document.source,
+                "synthetic": result.document.synthetic,
+                "score": result.score,
+                "snippets": list(result.snippets),
+                "citations": list(result.citations),
+            }
+            for result in results
+        ]
+        return _observation(
+            action,
+            "runbook",
+            f"Retrieved {len(items)} versioned diagnostic documents with hybrid search.",
+            {"items": items, "retrieval_strategy": "metadata+bm25+dense+rrf+rerank"},
+        )
     raise AssertionError(f"Unhandled tool: {action}")

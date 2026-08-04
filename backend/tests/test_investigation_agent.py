@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
-from app.experiment_domain import ScenarioType
+from app.experiment_domain import FunnelCounts, ScenarioType
 from app.investigation_agent import (
     ContextEnvelope,
     InvestigationAgent,
@@ -97,3 +99,24 @@ def test_context_envelope_compacts_old_observations_but_keeps_evidence_ids() -> 
     assert payload["evidence_ids"] == ["ev_1", "ev_2"]
     assert len(payload["evidence_summary"]) <= 80
     assert "A" * 70 not in payload["evidence_summary"]
+
+
+def test_agent_adds_rag_only_when_structured_evidence_is_inconclusive() -> None:
+    base = generate_scenario(ScenarioType.NORMAL_FLUCTUATION, seed=3410, split="test")
+    unexplained = replace(
+        base,
+        treatment=FunnelCounts(
+            exposures=base.treatment.exposures,
+            clicks=base.treatment.clicks,
+            add_to_carts=base.treatment.add_to_carts,
+            orders=base.treatment.orders,
+            payments=420,
+        ),
+    )
+
+    result = InvestigationAgent().run(unexplained)
+
+    assert result.root_cause == "needs_human_analysis"
+    assert result.steps[-1].action == "search_runbooks"
+    assert result.evidence[-1].evidence_type == "runbook"
+    assert result.evidence[-1].payload["retrieval_strategy"] == "metadata+bm25+dense+rrf+rerank"

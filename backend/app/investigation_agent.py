@@ -223,6 +223,18 @@ class InvestigationAgent:
                 evidence,
                 "Treatment traffic shifted toward a lower-converting acquisition channel.",
             )
+        runbook_arguments = {
+            "query": "支付转化显著下降，但分流、发布、反馈和业务事件均无明确根因",
+            "limit": 2,
+        }
+        runbook_observation = execute_tool(gateway, "search_runbooks", runbook_arguments)
+        record(
+            InvestigationPhase.CORRELATION,
+            "search_runbooks",
+            runbook_arguments,
+            runbook_observation,
+            "correlation-rag-1",
+        )
         return self._result(
             "completed",
             "needs_human_analysis",
