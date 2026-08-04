@@ -205,4 +205,4 @@ docker compose config --quiet
 
 ## 17. 可选 SFT/LoRA/DPO
 
-`experiments/tool_use_alignment/` 使用合成增长诊断工具调用数据进行可选 SFT LoRA 与 DPO。训练依赖位于 `backend/pyproject.toml` 的 `training` extra，不是主线 CPU 验收条件，也不参与高风险动作授权。
+`experiments/tool_use_alignment/` 当前是与主应用隔离的旧工具选择训练原型，尚未迁移到 ExperimentOps 增长诊断工具目录，也不应作为当前产品能力介绍。训练依赖位于 `backend/pyproject.toml` 的 `training` extra，不是主线 CPU 验收条件，也不参与高风险动作授权。

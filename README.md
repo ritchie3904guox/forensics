@@ -228,7 +228,7 @@ backend/
   tests/                    unit, API, agent, reliability, and security tests
 docs/superpowers/specs/     frozen product design
 docs/superpowers/plans/     implementation plan and commit workflow
-experiments/tool_use_alignment/ optional synthetic SFT/LoRA/DPO experiments
+experiments/tool_use_alignment/ isolated legacy SFT/LoRA/DPO prototype
 ```
 
 ## Tests
@@ -243,7 +243,7 @@ The suite covers deterministic generation, statistics, tool schemas, agent scena
 
 ## Optional SFT/LoRA and DPO work
 
-`experiments/tool_use_alignment/` generates synthetic growth-diagnostic tool-call data and contains optional SFT LoRA and DPO scripts. This is an experimental GPU extra, not a runtime dependency or a substitute for the guarded agent loop. The main acceptance path remains CPU-capable and works without fine-tuning.
+`experiments/tool_use_alignment/` currently remains an isolated legacy tool-selection prototype. Its SFT LoRA and DPO scripts are not wired into the ExperimentOps runtime and its tool catalog has not yet been retargeted to growth diagnostics. Do not present it as a completed ExperimentOps capability. The main acceptance path is CPU-capable and works without fine-tuning.
 
 ## Scope and limitations
 
@@ -259,6 +259,7 @@ The suite covers deterministic generation, statistics, tool schemas, agent scena
 - [ExperimentOps design specification](docs/superpowers/specs/2026-08-04-experiment-ops-agent-design.md)
 - [Implementation plan and version-control workflow](docs/superpowers/plans/2026-08-04-experiment-ops-agent-implementation.md)
 - [Synthetic data card](docs/synthetic-data-card.md)
+- [Development and commit history](docs/development-history.md)
 
 ## License
 

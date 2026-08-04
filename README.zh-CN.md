@@ -228,7 +228,7 @@ backend/
   tests/                    单元、API、Agent、可靠性与安全测试
 docs/superpowers/specs/     已冻结的产品设计
 docs/superpowers/plans/     实施计划与版本控制规则
-experiments/tool_use_alignment/ 可选的合成 SFT/LoRA/DPO 实验
+experiments/tool_use_alignment/ 隔离保留的旧 SFT/LoRA/DPO 原型
 ```
 
 ## 测试
@@ -243,7 +243,7 @@ docker compose config --quiet
 
 ## 可选 SFT/LoRA 与 DPO
 
-`experiments/tool_use_alignment/` 会生成增长诊断工具调用的合成数据，并包含可选的 SFT LoRA 和 DPO 脚本。这部分需要额外 GPU 环境，只是实验扩展，不是运行时依赖，也不能替代 Agent 的安全编排。主线验收保持 CPU 可运行且无需微调。
+`experiments/tool_use_alignment/` 当前仍是隔离保留的旧工具选择训练原型。它包含 SFT LoRA 与 DPO 脚本，但尚未把工具目录改造成增长诊断工具，也没有接入 ExperimentOps 运行时，因此不能作为已完成的项目能力介绍。主线验收保持 CPU 可运行且无需微调。
 
 ## 当前范围与限制
 
@@ -259,6 +259,7 @@ docker compose config --quiet
 - [ExperimentOps 设计说明](docs/superpowers/specs/2026-08-04-experiment-ops-agent-design.md)
 - [实施计划与版本控制流程](docs/superpowers/plans/2026-08-04-experiment-ops-agent-implementation.md)
 - [合成数据卡](docs/synthetic-data-card.md)
+- [开发与 Commit 记录](docs/development-history.md)
 
 ## License
 
