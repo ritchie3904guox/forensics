@@ -10,13 +10,17 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 COPY backend/pyproject.toml /app/pyproject.toml
+
+RUN mkdir -p /app/app && \
+    touch /app/app/__init__.py && \
+    pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 && \
+    pip install --no-cache-dir . && \
+    rm -rf /app/app
+
 COPY backend/app /app/app
 COPY backend/alembic.ini /app/alembic.ini
 COPY backend/alembic /app/alembic
-
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 && \
-    pip install --no-cache-dir .
 
 EXPOSE 8001
 
