@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
 
 import jwt
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
@@ -19,6 +21,8 @@ from app.experiment_schemas import (
     EvaluationResponse,
     ExperimentResponse,
     InvestigationResponse,
+    InvestigationFeedbackRequest,
+    InvestigationFeedbackResponse,
     LoginRequest,
     TokenResponse,
     UserResponse,
@@ -31,6 +35,14 @@ from app.investigation_service import (
 )
 from app.outbox import OutboxDispatcher
 from app.policy_runtime import InvestigationPolicyRouter
+from app.observability import (
+    APPROVAL_DECISIONS,
+    INVESTIGATIONS,
+    POLICY_DEGRADATIONS,
+    log_request,
+    observe_http,
+)
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 
 def create_experiment_app(
@@ -44,6 +56,7 @@ def create_experiment_app(
     llm_api_key: str = "",
     llm_api_base: str = "https://api.deepseek.com",
     llm_model: str = "deepseek-chat",
+    auto_create_schema: bool | None = None,
 ) -> FastAPI:
     if agent_policy not in {"heuristic", "iql", "llm"}:
         raise ValueError(f"Unsupported AGENT_POLICY: {agent_policy}")
@@ -60,7 +73,8 @@ def create_experiment_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        store.init_schema()
+        if demo_mode if auto_create_schema is None else auto_create_schema:
+            store.init_schema()
         store.seed_if_empty()
         app.state.store = store
         yield
@@ -81,9 +95,30 @@ def create_experiment_app(
 
     @app.middleware("http")
     async def trace_middleware(request: Request, call_next):
+        started_at = perf_counter()
         request.state.trace_id = request.headers.get("X-Trace-ID") or f"trace_{uuid4().hex[:20]}"
-        response = await call_next(request)
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+        finally:
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", request.url.path)
+            observe_http(request.method, route_path, status_code, started_at)
+            log_request(
+                trace_id=request.state.trace_id,
+                method=request.method,
+                route=route_path,
+                status_code=status_code,
+                duration_ms=(perf_counter() - started_at) * 1000,
+            )
         response.headers["X-Trace-ID"] = request.state.trace_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "img-src 'self' data:; connect-src 'self'"
+        )
         return response
 
     @app.exception_handler(HTTPException)
@@ -92,6 +127,18 @@ def create_experiment_app(
         return JSONResponse(
             status_code=exc.status_code,
             content={"code": code, "message": str(exc.detail), "trace_id": request.state.trace_id},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        return JSONResponse(
+            status_code=422,
+            content={
+                "code": "validation_error",
+                "message": "Request validation failed",
+                "details": list(exc.errors()),
+                "trace_id": request.state.trace_id,
+            },
         )
 
     def current_user(
@@ -124,6 +171,10 @@ def create_experiment_app(
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": "experiment-ops-agent", "version": "0.3.0"}
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.post("/api/v1/auth/login", response_model=TokenResponse)
     async def login(payload: LoginRequest, request: Request) -> TokenResponse:
@@ -165,6 +216,15 @@ def create_experiment_app(
         outbox_dispatcher.dispatch_pending(aggregate_id=record.id)
         detail = store.investigation_detail(record.id)
         assert detail is not None
+        INVESTIGATIONS.labels(
+            policy_requested=detail["policy"],
+            policy_used=detail["policy_used"],
+        ).inc()
+        if detail["degraded"]:
+            POLICY_DEGRADATIONS.labels(
+                policy_requested=detail["policy"],
+                reason_class="unavailable_or_invalid",
+            ).inc()
         return InvestigationResponse.model_validate(detail)
 
     @app.get("/api/v1/investigations/{investigation_id}", response_model=InvestigationResponse)
@@ -194,6 +254,29 @@ def create_experiment_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.post(
+        "/api/v1/investigations/{investigation_id}/feedback",
+        response_model=InvestigationFeedbackResponse,
+    )
+    async def submit_investigation_feedback(
+        investigation_id: str,
+        payload: InvestigationFeedbackRequest,
+        user: UserRecord = Depends(require_roles("analyst", "approver")),
+        idempotency_key: str = Header(alias="Idempotency-Key", min_length=4, max_length=160),
+    ) -> InvestigationFeedbackResponse:
+        try:
+            result = investigation_service.record_feedback(
+                investigation_id=investigation_id,
+                actor_id=user.id,
+                confirmed_root_cause=payload.confirmed_root_cause,
+                rating=payload.rating,
+                comment=payload.comment,
+                idempotency_key=idempotency_key,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return InvestigationFeedbackResponse.model_validate(result)
+
     @app.post("/api/v1/approvals/{approval_id}/decision", response_model=InvestigationResponse)
     async def decide_approval(
         approval_id: str,
@@ -218,6 +301,7 @@ def create_experiment_app(
             outbox_dispatcher.dispatch_pending(aggregate_id=detail["id"])
             detail = store.investigation_detail(detail["id"])
             assert detail is not None
+        APPROVAL_DECISIONS.labels(decision=payload.decision).inc()
         return InvestigationResponse.model_validate(detail)
 
     @app.post("/api/v1/demo/reset", response_model=DemoResetResponse)

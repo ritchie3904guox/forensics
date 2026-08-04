@@ -11,6 +11,8 @@ RUN apt-get update && \
 
 COPY backend/pyproject.toml /app/pyproject.toml
 COPY backend/app /app/app
+COPY backend/alembic.ini /app/alembic.ini
+COPY backend/alembic /app/alembic
 
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 && \

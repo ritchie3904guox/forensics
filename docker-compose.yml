@@ -35,8 +35,8 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
     command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
     depends_on:
-      mysql:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       minio:
@@ -53,6 +53,18 @@ services:
       timeout: 5s
       retries: 10
 
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: experimentops-migrate
+    environment: *experimentops-environment
+    command: ["alembic", "-c", "/app/alembic.ini", "upgrade", "head"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: "no"
+
   worker:
     build:
       context: .
@@ -62,8 +74,8 @@ services:
     environment: *experimentops-environment
     command: ["celery", "-A", "app.worker_entrypoint:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
     depends_on:
-      mysql:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     volumes:

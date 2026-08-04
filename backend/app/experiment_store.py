@@ -214,6 +214,18 @@ class EvaluationRunRecord(ExperimentBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class InvestigationFeedbackRecord(ExperimentBase):
+    __tablename__ = "investigation_feedback"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("experiment_users.id"))
+    confirmed_root_cause: Mapped[str] = mapped_column(String(100))
+    rating: Mapped[int] = mapped_column()
+    comment: Mapped[str] = mapped_column(String(2000), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class IdempotencyRecord(ExperimentBase):
     __tablename__ = "idempotency_records"
     __table_args__ = (UniqueConstraint("actor_id", "idempotency_key", "operation", name="uq_idempotent_operation"),)
@@ -252,6 +264,7 @@ class ExperimentStore:
                 ApprovalRequestRecord,
                 InvestigationStepRecord,
                 EvidenceRecord,
+                InvestigationFeedbackRecord,
                 IdempotencyRecord,
                 OutboxEventRecord,
                 InvestigationRecord,
@@ -425,6 +438,51 @@ class ExperimentStore:
                 )
             )
         return investigation
+
+    def record_feedback(
+        self,
+        *,
+        investigation_id: str,
+        actor_id: str,
+        confirmed_root_cause: str,
+        rating: int,
+        comment: str,
+        idempotency_key: str,
+    ) -> InvestigationFeedbackRecord:
+        operation = f"feedback:{investigation_id}"
+        with self.session_factory.begin() as db:
+            if db.get(InvestigationRecord, investigation_id) is None:
+                raise LookupError("Investigation not found")
+            existing = db.scalar(
+                select(IdempotencyRecord).where(
+                    IdempotencyRecord.actor_id == actor_id,
+                    IdempotencyRecord.idempotency_key == idempotency_key,
+                    IdempotencyRecord.operation == operation,
+                )
+            )
+            if existing is not None:
+                record = db.get(InvestigationFeedbackRecord, existing.resource_id)
+                assert record is not None
+                return record
+            record = InvestigationFeedbackRecord(
+                id=f"feedback_{uuid4().hex[:20]}",
+                investigation_id=investigation_id,
+                actor_id=actor_id,
+                confirmed_root_cause=confirmed_root_cause,
+                rating=rating,
+                comment=comment,
+            )
+            db.add(record)
+            db.add(
+                IdempotencyRecord(
+                    id=f"idem_{uuid4().hex[:20]}",
+                    actor_id=actor_id,
+                    idempotency_key=idempotency_key,
+                    operation=operation,
+                    resource_id=record.id,
+                )
+            )
+        return record
 
     def get_investigation(self, investigation_id: str) -> InvestigationRecord | None:
         with self.session_factory() as db:

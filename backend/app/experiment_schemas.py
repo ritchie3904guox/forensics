@@ -100,6 +100,28 @@ class ApprovalDecisionRequest(BaseModel):
     expected_version: int = Field(ge=1)
 
 
+class InvestigationFeedbackRequest(BaseModel):
+    confirmed_root_cause: Literal[
+        "normal_fluctuation",
+        "sample_ratio_mismatch",
+        "android_payment_regression",
+        "channel_mix_shift",
+        "telemetry_loss",
+        "inventory_depletion",
+    ]
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(default="", max_length=2000)
+
+
+class InvestigationFeedbackResponse(BaseModel):
+    id: str
+    investigation_id: str
+    confirmed_root_cause: str
+    rating: int
+    comment: str
+    created_at: datetime
+
+
 class DemoResetResponse(BaseModel):
     status: Literal["reset"] = "reset"
     experiments: int

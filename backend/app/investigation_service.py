@@ -18,6 +18,7 @@ from app.experiment_store import (
     OutboxEventRecord,
 )
 from app.investigation_agent import InvestigationAgent
+from app.incident_memory import IncidentMemory, utc_now as memory_utc_now
 from app.persistent_memory import PersistentIncidentMemoryRepository
 from app.policy_runtime import InvestigationPolicyRouter
 from app.simulator import generate_scenario
@@ -388,3 +389,72 @@ class InvestigationService:
         experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
         self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
         return detail
+
+    def record_feedback(
+        self,
+        *,
+        investigation_id: str,
+        actor_id: str,
+        confirmed_root_cause: str,
+        rating: int,
+        comment: str,
+        idempotency_key: str,
+    ) -> dict:
+        feedback = self.store.record_feedback(
+            investigation_id=investigation_id,
+            actor_id=actor_id,
+            confirmed_root_cause=confirmed_root_cause,
+            rating=rating,
+            comment=comment,
+            idempotency_key=idempotency_key,
+        )
+        experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+        self.memory_repository.record(
+            IncidentMemory(
+                id=f"memory_{feedback.id}",
+                text=(
+                    f"ExperimentOps checkout conversion investigation {investigation_id} "
+                    f"diagnosed root cause {confirmed_root_cause}."
+                ),
+                memory_type="episodic_incident",
+                verification="verified",
+                confidence=1.0,
+                provenance_ids=(feedback.id,),
+                tags={
+                    "product": "experimentops",
+                    "experiment_id": experiment_id,
+                    "subject": investigation_id,
+                    "predicate": "root_cause",
+                    "value": confirmed_root_cause,
+                },
+                created_at=memory_utc_now(),
+            ),
+            investigation_id=investigation_id,
+        )
+        with self.store.session_factory.begin() as db:
+            event_key = f"{investigation_id}:feedback:{feedback.id}"
+            exists = db.scalar(
+                select(InvestigationEventRecord.id).where(InvestigationEventRecord.event_key == event_key)
+            )
+            if exists is None:
+                db.add(
+                    InvestigationEventRecord(
+                        event_key=event_key,
+                        investigation_id=investigation_id,
+                        event_type="feedback.recorded",
+                        payload={
+                            "feedback_id": feedback.id,
+                            "rating": rating,
+                            "confirmed_root_cause": confirmed_root_cause,
+                            "comment_treated_as_untrusted_data": True,
+                        },
+                    )
+                )
+        return {
+            "id": feedback.id,
+            "investigation_id": feedback.investigation_id,
+            "confirmed_root_cause": feedback.confirmed_root_cause,
+            "rating": feedback.rating,
+            "comment": feedback.comment,
+            "created_at": feedback.created_at,
+        }
