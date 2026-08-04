@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from pwdlib import PasswordHash
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, delete, func, select, text
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, delete, event, func, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from app.experiment_statistics import compare_conversion_rates
@@ -242,8 +242,16 @@ class ExperimentStore:
     def __init__(self, database_url: str):
         kwargs = {"connect_args": {"check_same_thread": False}} if database_url.startswith("sqlite") else {}
         self.engine = create_engine(database_url, future=True, pool_pre_ping=True, **kwargs)
+        if database_url.startswith("sqlite"):
+            event.listen(self.engine, "connect", self._enable_sqlite_foreign_keys)
         self.session_factory = sessionmaker(self.engine, class_=Session, expire_on_commit=False)
         self.password_hash = PasswordHash.recommended()
+
+    @staticmethod
+    def _enable_sqlite_foreign_keys(dbapi_connection: Any, _connection_record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
     def init_schema(self) -> None:
         ExperimentBase.metadata.create_all(self.engine)
@@ -289,7 +297,8 @@ class ExperimentStore:
                         password_hash=password,
                     )
                 )
-            for scenario in generate_scenario_suite("test"):
+            scenarios = generate_scenario_suite("test")
+            for scenario in scenarios:
                 db.add(
                     ExperimentRecord(
                         id=scenario.id,
@@ -298,6 +307,8 @@ class ExperimentStore:
                         public_payload=scenario.public_payload(),
                     )
                 )
+            db.flush()
+            for scenario in scenarios:
                 db.add(
                     ScenarioTruthRecord(
                         experiment_id=scenario.id,

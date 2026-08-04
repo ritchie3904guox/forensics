@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from logging.config import fileConfig
+import os
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
@@ -15,9 +16,21 @@ if config.config_file_name is not None:
 target_metadata = ExperimentBase.metadata
 
 
+def resolve_database_url() -> str:
+    configured_url = config.get_main_option("sqlalchemy.url")
+    environment_url = os.getenv("DATABASE_URL")
+    if environment_url and configured_url == "sqlite:///./experiment_ops.db":
+        config.set_main_option("sqlalchemy.url", environment_url.replace("%", "%%"))
+        return environment_url
+    return configured_url
+
+
+database_url = resolve_database_url()
+
+
 def run_migrations_offline() -> None:
     context.configure(
-        url=config.get_main_option("sqlalchemy.url"),
+        url=database_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},

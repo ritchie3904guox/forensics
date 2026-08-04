@@ -10,7 +10,7 @@ from sqlalchemy import create_engine, inspect, select
 
 from app.experiment_auth import create_access_token
 from app.experiment_main import create_experiment_app
-from app.experiment_store import ActionExecutionRecord, InvestigationFeedbackRecord
+from app.experiment_store import ActionExecutionRecord, AlertRecord, ExperimentStore, InvestigationFeedbackRecord
 
 
 pytestmark = pytest.mark.anyio
@@ -49,6 +49,31 @@ def test_alembic_baseline_creates_experimentops_schema(tmp_path: Path) -> None:
     tables = set(inspect(create_engine(f"sqlite:///{database.as_posix()}")).get_table_names())
     assert {"experiments", "investigations", "outbox_events", "incident_memories", "evaluation_runs"} <= tables
     assert "alembic_version" in tables
+
+
+def test_alembic_default_url_uses_database_url_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend_root = Path(__file__).parents[1]
+    database = tmp_path / "environment-migration.db"
+    config = Config(str(backend_root / "alembic.ini"))
+    config.set_main_option("script_location", str(backend_root / "alembic"))
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{database.as_posix()}")
+
+    command.upgrade(config, "head")
+
+    tables = set(inspect(create_engine(f"sqlite:///{database.as_posix()}")).get_table_names())
+    assert {"experiments", "experiment_alerts", "alembic_version"} <= tables
+
+
+def test_demo_seed_succeeds_with_foreign_keys_enforced(tmp_path: Path) -> None:
+    store = ExperimentStore(f"sqlite:///{(tmp_path / 'foreign-keys.db').as_posix()}")
+    store.init_schema()
+
+    assert store.reset_demo() == 6
+
+    with store.engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+    with store.session_factory() as db:
+        assert len(list(db.scalars(select(AlertRecord)))) == 6
 
 
 async def test_metrics_trace_validation_and_security_headers(tmp_path: Path) -> None:
