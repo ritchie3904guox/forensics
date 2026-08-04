@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import uuid4
 
 import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 
 from app.experiment_auth import create_access_token, decode_access_token
 from app.experiment_schemas import (
@@ -29,7 +31,13 @@ from app.investigation_service import (
 from app.outbox import OutboxDispatcher
 
 
-def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool) -> FastAPI:
+def create_experiment_app(
+    *,
+    database_url: str,
+    jwt_secret: str,
+    demo_mode: bool,
+    static_directory: Path | None = None,
+) -> FastAPI:
     store = ExperimentStore(database_url)
     investigation_service = InvestigationService(store)
     outbox_dispatcher = OutboxDispatcher(store, investigation_service)
@@ -52,6 +60,8 @@ def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool
     app.state.jwt_secret = jwt_secret
     app.state.demo_mode = demo_mode
     app.state.outbox_dispatcher = outbox_dispatcher
+    static_dir = static_directory or Path(__file__).parent / "static"
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
     @app.middleware("http")
     async def trace_middleware(request: Request, call_next):
@@ -92,8 +102,8 @@ def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool
         return dependency
 
     @app.get("/", include_in_schema=False)
-    async def root() -> HTMLResponse:
-        return HTMLResponse("<h1>ExperimentOps Agent</h1><p>Synthetic growth experiment operations.</p>")
+    async def root() -> FileResponse:
+        return FileResponse(static_dir / "experimentops.html")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

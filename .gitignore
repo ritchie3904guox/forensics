@@ -17,6 +17,8 @@ models/
 
 # Local runtime state
 data/
+experiment_ops.db
+backend/experiment_ops.db
 .codex
 
 # Local SFT/DPO experiment artifacts

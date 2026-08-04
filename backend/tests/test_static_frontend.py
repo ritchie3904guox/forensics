@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,28 +7,22 @@ import subprocess
 import pytest
 
 
-def test_assistant_markdown_renderer_converts_bold_and_escapes_html() -> None:
+def test_experiment_console_escapes_untrusted_api_text() -> None:
     node = shutil.which("node")
     if node is None:
-        pytest.skip("node is required for static frontend renderer tests")
+        pytest.skip("node is required for static frontend security tests")
 
-    app_js = Path(__file__).parents[1] / "app" / "static" / "app.js"
+    app_js = Path(__file__).parents[1] / "app" / "static" / "experimentops.js"
     source = app_js.read_text(encoding="utf-8")
-    functions = source[source.index("function escapeHtml") : source.index("function formatTime")]
-    sample = (
-        "**优点: **\n"
-        "- **频谱效率提升**: <script>alert(1)</script>\n"
-        "\n"
-        "普通段落 `code`"
-    )
+    escape_function = source[source.index("function escapeHtml") : source.index("function headers")]
     script = (
-        functions
+        escape_function
         + "\n"
-        + f"const output = renderMarkdown({json.dumps(sample, ensure_ascii=False)});\n"
-        + "if (output.includes('**')) throw new Error(output);\n"
-        + "if (!output.includes('<strong>优点:</strong>')) throw new Error(output);\n"
-        + "if (!output.includes('<li><strong>频谱效率提升</strong>: &lt;script&gt;alert(1)&lt;/script&gt;</li>')) throw new Error(output);\n"
-        + "if (!output.includes('<code>code</code>')) throw new Error(output);\n"
+        + "const output = escapeHtml(`<script>alert('xss') & \\\"quoted\\\"</script>`);\n"
+        + "if (output.includes('<script>')) throw new Error(output);\n"
+        + "if (!output.includes('&lt;script&gt;')) throw new Error(output);\n"
+        + "if (!output.includes('&amp;')) throw new Error(output);\n"
+        + "if (!output.includes('&quot;quoted&quot;')) throw new Error(output);\n"
     )
 
     result = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)

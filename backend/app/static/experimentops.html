@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ExperimentOps · 增长实验事故指挥台</title>
+  <link rel="stylesheet" href="/static/experimentops.css">
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">Growth reliability / synthetic lab</p>
+      <h1>Experiment<span>Ops</span></h1>
+    </div>
+    <div class="session-strip">
+      <span class="synthetic-badge">合成数据</span>
+      <span id="session-role">未登录</span>
+      <button id="logout-button" class="text-button" hidden>退出</button>
+    </div>
+  </header>
+
+  <section id="login-view" class="login-stage">
+    <div class="login-copy">
+      <p class="section-code">CONTROL ROOM / 00</p>
+      <h2>让每一次异常判断<br>留下可复核的证据。</h2>
+      <p>选择一个演示角色进入。所有实验、指标、发布与反馈均由固定种子生成，不代表任何真实公司数据。</p>
+    </div>
+    <form id="login-form" class="login-panel">
+      <label>演示角色
+        <select id="login-role">
+          <option value="analyst">分析师 · 发起调查</option>
+          <option value="approver">审批人 · 审批处置</option>
+          <option value="operator">运营 · 只读查看</option>
+        </select>
+      </label>
+      <label>密码<input id="login-password" type="password" value="demo123" autocomplete="current-password"></label>
+      <button type="submit" class="primary-button">进入事故指挥台</button>
+      <p id="login-error" class="inline-error" role="alert"></p>
+    </form>
+  </section>
+
+  <main id="workspace" class="workspace" hidden>
+    <aside class="experiment-rail" aria-label="实验与告警">
+      <div class="panel-heading">
+        <div><p class="section-code">QUEUE / 01</p><h2>待调查实验</h2></div>
+        <button id="refresh-button" class="icon-button" title="刷新">↻</button>
+      </div>
+      <div id="experiment-list" class="experiment-list" aria-live="polite"></div>
+    </aside>
+
+    <section class="investigation-stage">
+      <div class="panel-heading stage-heading">
+        <div>
+          <p class="section-code">EVIDENCE RAIL / 02</p>
+          <h2 id="investigation-title">选择一条告警开始调查</h2>
+        </div>
+        <div class="budget-gauge" aria-label="剩余调查预算">
+          <span>预算</span><strong id="budget-value">—</strong>
+        </div>
+      </div>
+      <div id="investigation-empty" class="empty-state">
+        <div class="empty-mark">∿</div>
+        <p>左侧每个实验都带有一条待调查指标告警。Agent 会先验分流与显著性，再按证据决定是否查询发布、反馈、业务事件或 Runbook。</p>
+      </div>
+      <div id="investigation-content" hidden>
+        <div id="diagnosis-summary" class="diagnosis-summary"></div>
+        <ol id="investigation-trace" class="evidence-track"></ol>
+        <section class="evidence-ledger">
+          <div class="subheading"><h3>证据账本</h3><span id="memory-count"></span></div>
+          <div id="evidence-list" class="evidence-grid"></div>
+        </section>
+      </div>
+    </section>
+
+    <aside id="approval-panel" class="approval-rail">
+      <div class="panel-heading"><div><p class="section-code">SAFETY GATE / 03</p><h2>处置与复核</h2></div></div>
+      <div id="approval-content" class="approval-content">
+        <p class="muted">Agent 提议暂停实验或回滚版本时，处置请求会出现在这里。只读诊断不需要审批。</p>
+      </div>
+      <div class="audit-note">
+        <span class="pulse-dot"></span>
+        <p>线上影响动作：<strong>仅模拟</strong><br>审批、执行、恢复验证全程留痕。</p>
+      </div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/experimentops.js" defer></script>
+</body>
+</html>
