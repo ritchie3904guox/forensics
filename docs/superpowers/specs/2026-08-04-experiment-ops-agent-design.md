@@ -51,7 +51,9 @@ The no-key default is a deterministic heuristic policy. DeepSeek is optional. A 
 - Episodic memory is a resolved incident with its diagnosis, action, and recovery outcome.
 - Semantic memory contains stable metric definitions, recurring failure patterns, and verified operational facts.
 
-Long-term memory accepts only facts confirmed by an analyst or by a successful recovery check. Unverified hypotheses remain investigation-scoped working memory and expire with the investigation. Incident retrieval applies experiment/metric/scenario metadata filters, then combines jieba/BM25 lexical ranking with BGE/Qdrant dense ranking, Reciprocal Rank Fusion, and reranking.
+Memory uses provenance, confidence, verification state, and retention policy instead of requiring manual confirmation for every write. Objective tool facts can enter semantic memory automatically. A diagnosis supported by diverse evidence and a successful recovery check is automatically promoted to verified episodic memory. Lower-confidence hypotheses enter candidate memory with a TTL and cannot be presented as confirmed facts. Human review is reserved for conflicts, corrections, and high-risk conclusions.
+
+Periodic consolidation deduplicates equivalent facts, links superseding records, decays stale candidate confidence, and preserves the evidence IDs behind every promotion. Incident retrieval applies experiment/metric/scenario metadata filters, then combines jieba/BM25 lexical ranking with BGE/Qdrant dense ranking, Reciprocal Rank Fusion, and reranking. Verified memories receive the highest ranking weight; candidate memories are weak signals and are explicitly labeled.
 
 ## Context and Progressive Tool Management
 
@@ -65,7 +67,7 @@ Investigation phases are `triage`, `data_quality`, `segmentation`, `correlation`
 - Correlation: releases, business events, feedback, and retrieved runbooks.
 - Resolution: work-item creation, approval request, recovery verification, and finalization.
 
-The orchestrator executes one action per step and publishes a checkpoint before choosing the next action. Side-effect tools never appear in a read-only diagnostic phase.
+The orchestrator publishes a checkpoint after every investigation phase. Within a phase it may execute independent read-only tools concurrently when their inputs do not depend on one another; each call still receives its own trace, cost, timeout, and evidence record. Dependent tools remain sequential. Side-effect tools never appear in a read-only diagnostic phase.
 
 ## Security and Reliability
 
