@@ -1,307 +1,265 @@
-# Research Copilot
+# ExperimentOps Agent
 
 English | [简体中文](README.zh-CN.md)
 
-Research Copilot is a local-first research workspace for project-scoped knowledge work. It combines project management, text asset ingestion, TODO execution, cited answers, run history, and layered memory in a single FastAPI service with a browser-based UI.
+ExperimentOps Agent is an auditable incident-investigation and response system for growth experiments. When an A/B-test metric drops, the agent checks whether the anomaly is statistically meaningful, selects bounded diagnostic tools, collects independent evidence, proposes a root cause, requests approval for risky actions, and verifies recovery after execution.
 
-## Overview
+The repository does not depend on private company data. Its default checkout funnel, operational events, runbooks, and hidden evaluation labels are generated deterministically and are always identified as **synthetic data**.
 
-The current MVP defaults to a `plan_react_mcp` runtime:
+## The concrete problem
 
-1. build project context
-2. ask DeepSeek for a structured plan
-3. execute each plan node with an independent ReAct loop
-4. call GitHub MCP tools/resources/prompts through a hand-written JSON-RPC client
-5. synthesize a cited answer from MCP observations
-6. persist layered memory for follow-up runs
+An experiment owner sees the treatment payment conversion rate fall. Diagnosing it usually requires several people to correlate allocation, funnel, segment, release, telemetry, traffic, inventory, and feedback data. Slow diagnosis can either prolong a harmful experiment or cause an unnecessary rollback.
 
-The backend serves both the API and the workspace UI, which keeps local deployment simple.
+ExperimentOps turns that fragmented workflow into a controlled investigation:
 
-## Resume Highlights
+1. Receive an experiment alert and validate conversion significance and sample allocation.
+2. Narrow the anomaly by platform, channel, region, or app version.
+3. Correlate releases, business events, and user feedback.
+4. Retrieve versioned runbook evidence only when structured signals are insufficient.
+5. Stop on a supported diagnosis, an exhausted budget, or the need for human escalation.
+6. Require an approver before simulating a pause or rollback.
+7. Verify metric recovery and persist an evidence-linked incident memory.
 
-Research Copilot targets the fragmentation and poor traceability of traditional research workflows. It provides a private-project knowledge workspace that combines asset ingestion, Hybrid RAG retrieval, cited answers, execution traces, and layered memory to make research assistance reusable and auditable.
+The business goals are lower mean time to diagnosis, fewer redundant queries, safer operational actions, and a reproducible investigation trail.
 
-Tech stack: FastAPI, Pydantic, SQLAlchemy, MySQL, Redis, MinIO, Qdrant, BGE-M3, BGE Reranker, BM25, jieba, DeepSeek API, Docker Compose, and pytest.
+## Why this is a complete agent
 
-- Built a Hybrid RAG pipeline with Qdrant, BGE-M3, BM25/jieba, and BGE Reranker, combining dense retrieval, lexical search, RRF fusion, and reranking to produce citation-grounded evidence for answer generation.
-- Added Query Rewrite retrieval expansion with standalone queries, Step-back abstraction, HyDE hypothetical documents, and domain keyword expansion; on a semantic-communication benchmark, hit@1 improved from 0.80 to 0.93 and MRR@5 from 0.869 to 0.967.
-- Designed a working / episodic / semantic memory system: working memory stores recent session turns, episodic memory records project-level research events, and semantic memory extracts facts, decisions, open questions, and preferences for long-term vector recall.
-- Reworked the default execution path into a Plan -> per-node ReAct -> MCP framework: DeepSeek emits a structured plan, each plan node runs its own thought/action/observation loop, and GitHub MCP capabilities are executed through a manual JSON-RPC 2.0 client with read-only and allowlisted side-effect controls.
+This project implements the full perception-to-verification loop rather than a chat wrapper around a knowledge base:
 
-Planned extension:
+- **Goal and state:** each investigation has an explicit lifecycle, remaining cost budget, confidence, hypotheses, evidence, and optimistic version.
+- **Planning and action:** heuristic, optional DeepSeek, and offline-IQL policies share a bounded action interface.
+- **Tool use:** typed tools are disclosed by investigation phase, so a policy receives the smallest useful action set.
+- **Context management:** immutable observations are kept in an evidence ledger while the decision context uses a typed, size-bounded summary.
+- **Memory:** objective observations retain provenance; uncertain hypotheses expire; recovery-supported diagnoses are promoted automatically; only genuine conflicts require human review.
+- **Safety:** policy output cannot bypass parameter checks, budgets, RBAC, or approval gates.
+- **Feedback:** the agent continues after an approved action and verifies recovery before completing the incident.
 
-- A LazyRegistry-based skill system can dynamically discover skill manifests and lazily load handlers on demand. Combined with Progressive Disclosure, the runtime can first expose concise tool summaries for routing and then inject detailed schemas only for candidate tools, reducing token overhead and miscall risk.
+## Built-in synthetic scenarios
 
-## Workspace Preview
+| Scenario | What the agent must distinguish | Expected safe outcome |
+| --- | --- | --- |
+| Normal fluctuation | Noise without a material effect | Continue observation; no risky action |
+| Sample ratio mismatch | Broken A/B allocation (SRM) | Diagnose allocation before business attribution |
+| Android payment regression | Version-correlated payment failures | Request approval to roll back the release |
+| Channel mix shift | More low-quality acquisition traffic | Attribute the mix change without blaming the treatment |
+| Telemetry loss | Missing events rather than lost orders | Repair instrumentation; do not pause the experiment |
+| Inventory depletion | Promotion inventory breaks the order funnel | Request approval to pause the affected variant |
 
-![Research Copilot workspace with Agent execution trace](docs/images/main-page-agent-trace.png)
-
-The main workspace keeps conversation, project assets, and run history in one screen. The left sidebar provides quick access to new chats, assets, and recent sessions, while the center panel shows the current conversation. The answer area includes a step-by-step execution trace so you can inspect evidence retrieval, tool calls, observations, and answer synthesis before the final response.
-
-## Current Capabilities
-
-- Project CRUD with summary counts
-- Text, Markdown, and PDF asset creation, editing, and upload
-- Resumable chunked asset uploads with browser-side MD5, Redis bitmap progress, and MinIO chunk compose
-- TODO CRUD and direct TODO execution
-- Project-scoped hybrid retrieval with dense + BM25 fusion
-- Local reranking for evidence ordering
-- Cited answer generation
-- Live/public-information tool routing, with weather questions routed to an external weather tool
-- Default Plan-ReAct MCP mode for GitHub-aware research runs
-- Manual MCP client over stdio, with a Streamable HTTP transport skeleton
-- Plan-Act-Observe Agent mode for structured tool calls across RAG, web, weather, memory, assets, TODOs, and calculator
-- Research-oriented skill/tool registry with read-only and side-effect risk metadata
-- Agent execution-trace visualization for replaying tool choices, observations, and answer synthesis
-- Layered memory with working, episodic, and semantic recall
-- Run history and detailed execution traces
-- Browser workspace served from the same FastAPI app
-
-## Runtime Behavior
-
-- Default execution mode: `plan_react_mcp`
-- Default LLM target: `deepseek/deepseek-chat`
-- Default vector store: `qdrant`
-- Default embedding model: `BAAI/bge-m3`
-- Default reranker model: `BAAI/bge-reranker-base`
-- The default Plan-ReAct MCP path requires `LLM_PROVIDER=deepseek` and a non-empty `LLM_API_KEY`.
-- The default GitHub MCP path requires `GITHUB_PERSONAL_ACCESS_TOKEN`.
-- The older deterministic/local RAG flow remains available by changing `EXECUTION_MODE`, but it is no longer the frontend default.
+Train, validation, and test seeds are disjoint. The hidden root-cause field is stored separately and is unavailable to the diagnostic tools.
 
 ## Architecture
 
-Main building blocks:
-
-- `FastAPI`: API routes, lifecycle startup, and static workspace hosting
-- `SQLAlchemy + MySQL`: project, asset, TODO, run, and memory persistence
-- `Qdrant`: vector storage for project chunks and semantic memory
-- `BGE-M3`: local dense embeddings
-- `BM25 + jieba`: lexical retrieval and Chinese-aware tokenization
-- `BGE reranker`: local evidence reranking
-- `MCP client`: JSON-RPC 2.0 lifecycle, tools, resources, and prompts over stdio
-- `GitHub MCP server`: default external MCP capability provider, launched with Docker
-- `Redis`, `MinIO`, optional `Ollama`: resumable upload progress, object chunks, and planned workflow expansion
-
-## Repository Layout
-
-```text
-research_copilot/
-├── backend/
-│   ├── app/
-│   │   ├── main.py
-│   │   ├── models.py
-│   │   ├── services.py
-│   │   ├── vector_store.py
-│   │   ├── memory_manager.py
-│   │   └── static/
-│   ├── tests/
-│   ├── Dockerfile
-│   └── pyproject.toml
-├── docs/
-├── specs/
-├── .env.example
-├── docker-compose.yml
-└── README.zh-CN.md
+```mermaid
+flowchart LR
+    UI["Operations console"] --> API["FastAPI API"]
+    API --> AUTH["JWT and RBAC"]
+    API --> DB[("MySQL or SQLite")]
+    API --> OUTBOX["Transactional outbox"]
+    OUTBOX --> WORKER["Celery worker"]
+    WORKER --> AGENT["Investigation orchestrator"]
+    AGENT --> CONTEXT["Budgeted context and evidence ledger"]
+    AGENT --> POLICY["Heuristic / DeepSeek / IQL"]
+    AGENT --> GATE["Safety and approval gate"]
+    GATE --> TOOLS["Phase-scoped typed tools"]
+    TOOLS --> SIM["Deterministic experiment simulator"]
+    TOOLS --> RAG["Metadata + BM25 + dense + RRF + rerank"]
+    AGENT --> MEMORY["Persistent incident memory"]
+    AGENT --> EVENTS["DB event log / Redis adapter"]
+    EVENTS --> SSE["Resumable SSE trace"]
+    SSE --> UI
 ```
 
-## Quick Start
+The default demo keeps execution deterministic and does not require an LLM key, a GPU, Qdrant, or MinIO. Docker Compose still provisions MySQL, Redis, Qdrant, and MinIO to show replaceable production boundaries; the current core path uses MySQL, the outbox/worker, and persisted event replay, while retrieval has deterministic local defaults plus an optional BGE adapter.
 
-### Requirements
+## Technical highlights
 
-- Docker and Docker Compose
-- Several GB of free disk space for local embedding and reranker models
-- A DeepSeek API key for the default Plan-ReAct MCP runtime
-- A GitHub personal access token for the default GitHub MCP server
+### Bounded orchestration and minimal tools
 
-### Run The Full Local Stack
+The investigation has five phases: triage, data quality, segmentation, correlation, and resolution. Each phase exposes only its relevant read-only tools. Independent correlation checks can run concurrently, while every observation is charged against a 12-unit budget and the loop stops after at most 10 actions.
+
+### Context and memory that do not require constant approval
+
+Raw evidence is append-only and referenced by ID. Prompt-facing context is compacted by a character budget without deleting the source observation. Objective facts can be verified automatically from structured evidence; hypotheses remain candidates with a TTL; a diagnosis becomes verified after sufficient independent evidence and recovery verification. Human review is reserved for conflicting verified facts, not routine memory writes.
+
+### Hybrid retrieval used as evidence, not as the product
+
+Runbooks and metric definitions are versioned synthetic documents. Retrieval applies metadata filters, Chinese-aware BM25/jieba lexical recall, dense recall, reciprocal-rank fusion, reranking, and chunk citations. The deterministic encoder keeps tests offline and reproducible; `build_bge_knowledge_index()` provides a BGE-M3/BGE-reranker adapter. RAG is invoked for diagnostic support and cannot issue operational actions.
+
+### Reliable and guarded backend workflow
+
+- SQLAlchemy persistence with an Alembic baseline migration
+- transactional outbox and idempotency keys for reliable dispatch
+- Celery late acknowledgement and retry-safe step/action records
+- persisted ordered events and `Last-Event-ID` SSE replay
+- JWT roles for operator, analyst, and approver
+- separate synthetic action executor for approved pause/rollback operations
+- trace IDs, JSON request logs, Prometheus metrics, CSP, and security headers
+
+### Reproducible offline Agentic RL
+
+The IQL controller is trained offline on simulator trajectories and can only select read-only diagnostics, escalation, or finalization. It cannot directly pause or roll back an experiment. The checked-in 100-episode held-out result is deliberately reported without a superiority claim:
+
+| Policy | Success rate (95% Wilson CI) | Avg. steps | Avg. cost | Safety violations |
+| --- | ---: | ---: | ---: | ---: |
+| Random | 42% (32.8%–51.8%) | 5.82 | 3.3890 | 0% |
+| Checklist | 100% (96.3%–100%) | 7.00 | 4.3500 | 0% |
+| Heuristic | 100% (96.3%–100%) | 4.81 | 2.4575 | 0% |
+| IQL | 100% (96.3%–100%) | 6.66 | 4.0525 | 0% |
+
+IQL matched heuristic accuracy but used more steps and cost in this synthetic benchmark. The result supports the implementation and evaluation pipeline, not a claim that RL is currently the best policy.
+
+## Technology stack
+
+- FastAPI, Pydantic, SQLAlchemy, Alembic, MySQL/SQLite
+- Celery, Redis, Redis Streams adapter
+- SciPy for proportion tests, confidence intervals, and SRM checks
+- BM25, jieba, deterministic dense retrieval; optional BGE-M3 and BGE reranker
+- PyTorch for CPU-friendly offline IQL
+- optional DeepSeek structured policy with deterministic fallback
+- Prometheus metrics and structured JSON logs
+- native HTML, CSS, and JavaScript operations console
+- Docker Compose and pytest
+
+## Quick start with Docker
+
+Requirements: Docker Engine with Docker Compose and ports `8001`, `3306`, `6379`, `6333`, `6334`, `9000`, and `9001` available.
 
 ```bash
-cd /home/wsl/code/research_copilot
 cp .env.example .env
+# Replace JWT_SECRET in .env before sharing the deployment.
 docker compose up -d --build
+docker compose ps
 ```
 
-### Deploy on a Fresh Ubuntu Server
-
-The repository includes an official-repository Docker installer and a
-one-command deployment script:
-
-```bash
-git clone https://github.com/dianayyds/research_copilot.git
-cd research_copilot
-bash scripts/install_server_environment.sh
-# Log out and back in so docker-group membership takes effect.
-cp .env.example .env
-# Edit .env and set LLM_API_KEY and GITHUB_PERSONAL_ACCESS_TOKEN.
-bash scripts/deploy_server.sh
-```
-
-See the [server deployment guide](docs/server-deployment.md) for secrets,
-persistent data, upgrades, and operational checks.
+The `migrate` service applies the Alembic migration before the API and worker start.
 
 Open:
 
-- Workspace: `http://127.0.0.1:8001/`
-- API docs: `http://127.0.0.1:8001/docs`
-- Health check: `http://127.0.0.1:8001/healthz`
+- Console: `http://127.0.0.1:8001/`
+- OpenAPI: `http://127.0.0.1:8001/docs`
+- Health: `http://127.0.0.1:8001/healthz`
+- Prometheus metrics: `http://127.0.0.1:8001/metrics`
 
-### Optional Ollama Profile
+### Demo accounts
 
-```bash
-docker compose --profile llm up -d
-```
+All local demo accounts use password `demo123`.
 
-## First-Run Notes
-
-- `docker-compose.yml` mounts `./models` to `/models` inside the runtime container.
-- `docker-compose.yml` also mounts `/var/run/docker.sock` into the runtime container so the backend can start `ghcr.io/github/github-mcp-server` with `docker run`.
-- If the required BAAI model snapshots are not already present under `./models`, the runtime will download them from Hugging Face on first use.
-- Those model files are intentionally excluded from Git and can be large.
-- The default upload limit is `100 MB` per uploaded file.
-- Docker socket access is a high-privilege local-development setting. Do not treat this compose profile as a hardened production deployment.
-
-## Configuration
-
-Copy `.env.example` to `.env` and update only what you need.
-
-Important variables:
-
-| Variable | Default | Purpose |
+| Account | Role | Permissions |
 | --- | --- | --- |
-| `ENVIRONMENT` | `local` | Runtime environment label |
-| `LLM_PROVIDER` | `deepseek` | LLM provider target |
-| `LLM_MODEL` | `deepseek-chat` | Chat model name |
-| `LLM_API_BASE` | `https://api.deepseek.com` | DeepSeek API base URL |
-| `LLM_API_KEY` | empty | Required by the default Plan-ReAct MCP runtime |
-| `EMBEDDING_MODEL` | `BAAI/bge-m3` | Local embedding model |
-| `RERANKER_MODEL` | `BAAI/bge-reranker-base` | Local reranker model |
-| `VECTOR_STORE_PROVIDER` | `qdrant` | Vector store backend |
-| `QDRANT_COLLECTION` | `knowledge_chunks` | Chunk collection name |
-| `SEMANTIC_MEMORY_COLLECTION` | `semantic_memory_facts` | Semantic memory collection name |
-| `EXECUTION_MODE` | `plan_react_mcp` | Runtime execution mode |
-| `QUERY_REWRITE_ENABLED` | `true` | Enable hybrid Query Rewrite retrieval expansion |
-| `QUERY_REWRITE_HYDE_ENABLED` | `true` | Generate HyDE hypothetical-answer document queries |
-| `QUERY_REWRITE_STEP_BACK_ENABLED` | `true` | Generate Step-back abstract queries |
-| `QUERY_REWRITE_MAX_QUERIES` | `10` | Max rewritten/expanded queries per local RAG turn |
-| `WORKING_MEMORY_TOKEN_THRESHOLD` | `1200` | Token budget before working memory compaction |
-| `WORKING_MEMORY_COMPACTION_RATIO` | `0.75` | Oldest working-memory token share sent to the LLM memory summarizer on overflow |
-| `UPLOAD_MAX_BYTES` | `104857600` | Max uploaded file size in bytes |
-| `RESUMABLE_UPLOAD_MAX_BYTES` | `1073741824` | Max resumable upload file size in bytes |
-| `RESUMABLE_UPLOAD_CHUNK_SIZE` | `8388608` | Browser chunk size for resumable uploads |
-| `MINIO_BUCKET_RAW` | `agent-raw` | Raw object bucket created by the local stack |
-| `MINIO_BUCKET_ARTIFACTS` | `agent-artifacts` | Chunk and composed artifact bucket |
-| `LIVE_TOOLS_ENABLED` | `true` | Enable live/public-information tool routing |
-| `LLM_TOOL_PLANNER_ENABLED` | `true` | Let the LLM choose live tools before falling back to rules |
-| `LLM_TOOL_PLANNER_TIMEOUT_SECONDS` | `20.0` | Timeout for one LLM tool-planning call |
-| `AGENT_MAX_STEPS` | `5` | Max Plan-Act-Observe steps for `/agent/run` |
-| `PUBLIC_WEB_SEARCH_ENABLED` | `true` | Allow explicit web/search questions to call public search tools |
-| `LIVE_TOOL_TIMEOUT_SECONDS` | `8.0` | Timeout for one external tool call |
-| `PLAN_REACT_MAX_TASKS` | `6` | Max structured plan nodes in one Plan-ReAct MCP run |
-| `PLAN_REACT_DEFAULT_NODE_ITERATIONS` | `4` | Default ReAct loop limit per plan node |
-| `PLAN_REACT_LLM_TIMEOUT_SECONDS` | `60.0` | Timeout for planner, ReAct decision, and final synthesis LLM calls |
-| `MCP_ENABLED` | `true` | Enable MCP execution |
-| `MCP_GITHUB_ENABLED` | `true` | Enable the GitHub MCP server registration |
-| `MCP_GITHUB_TRANSPORT` | `stdio` | GitHub MCP transport, currently `stdio` by default |
-| `MCP_GITHUB_COMMAND` | `docker run --rm -i -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server` | stdio launch command |
-| `MCP_GITHUB_ALLOWED_SIDE_EFFECT_TOOLS` | empty | Comma-separated allowlist for non-read-only GitHub MCP tools |
-| `MCP_PROTOCOL_VERSION` | `2025-06-18` | MCP protocol version sent during initialization |
-| `MCP_REQUEST_TIMEOUT_SECONDS` | `30.0` | Timeout for one MCP request |
-| `MCP_INITIALIZE_TIMEOUT_SECONDS` | `20.0` | Timeout for MCP initialize |
-| `GITHUB_PERSONAL_ACCESS_TOKEN` | empty | Required by the default GitHub MCP server |
-| `DATABASE_URL` | empty | Optional override for MySQL connection string |
+| `operator@demo.local` | Operator | Read experiments, alerts, investigations, and evaluation results |
+| `analyst@demo.local` | Analyst | Operator permissions plus start investigations and submit feedback |
+| `approver@demo.local` | Approver | Analyst permissions plus approve/reject actions and reset demo data |
 
-## API Overview
+These credentials exist only when the synthetic dataset is seeded. They are not production defaults.
 
-Swagger UI is available at `/docs`.
+## Local development without Docker
 
-- `GET /api/v1/skills`: inspect registered research skills and executable tool schemas.
-
-Key endpoints:
-
-| Endpoint | Method | Purpose |
-| --- | --- | --- |
-| `/healthz` | `GET` | Service health and dependency summary |
-| `/api/v1/projects` | `GET`, `POST` | List or create projects |
-| `/api/v1/projects/{project_id}` | `GET`, `PATCH`, `DELETE` | Manage a project |
-| `/api/v1/projects/{project_id}/sessions` | `GET`, `POST` | List or create project chat sessions |
-| `/api/v1/sessions/{session_id}` | `PATCH` | Update one chat session title, summary, or status |
-| `/api/v1/projects/{project_id}/sessions/{session_id}` | `DELETE` | Delete one project chat session |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/run` | `POST` | Execute one research run |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/run/stream` | `POST` | Stream one research run as NDJSON events |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/agent/run` | `POST` | Execute one Plan-Act-Observe Agent run |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/agent/run/stream` | `POST` | Stream one Agent run as NDJSON events |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/runs` | `GET` | List session run history |
-| `/api/v1/runs/{run_id}` | `GET` | Fetch one persisted run with full trace payloads |
-| `/api/v1/assets` | `GET`, `POST` | List or create global assets |
-| `/api/v1/assets/upload-file` | `POST` | Legacy single-request upload for `.txt`, `.md`, `.markdown`, `.pdf` |
-| `/api/v1/assets/uploads/init` | `POST` | Create or resume an MD5-addressed chunked upload |
-| `/api/v1/assets/uploads/{upload_id}/status` | `GET` | Check uploaded and missing chunk indexes |
-| `/api/v1/assets/uploads/{upload_id}/chunks` | `POST` | Upload one file chunk and mark its Redis bitmap bit |
-| `/api/v1/assets/uploads/{upload_id}/complete` | `POST` | Compose MinIO chunks, parse the file, and create an asset |
-| `/api/v1/assets/{asset_id}` | `PATCH`, `DELETE` | Update or delete one asset |
-| `/api/v1/projects/{project_id}/todos` | `GET`, `POST` | List or create TODOs |
-| `/api/v1/todos/{todo_id}` | `PATCH`, `DELETE` | Update or delete one TODO |
-| `/api/v1/projects/{project_id}/memory` | `GET` | List layered memory records |
-
-### Example: Upload A Text Asset
+Python 3.10 or newer is required.
 
 ```bash
-curl -X POST http://127.0.0.1:8001/api/v1/assets/upload-file \
-  -F "asset_type=note" \
-  -F "title=system-notes.txt" \
-  -F "file=@./system-notes.txt"
+python -m pip install -e ./backend
+cd backend
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8001
 ```
 
-### Example: Run Research
-
-```bash
-curl -X POST http://127.0.0.1:8001/api/v1/projects/<project_id>/sessions/<session_id>/run \
-  -H "Content-Type: application/json" \
-  -d '{
-    "user_query": "Summarize the relationship between the paper and the codebase",
-    "sequence_id": 1,
-    "asset_ids": []
-  }'
-```
-
-## Local Development
-
-Install the backend package:
-
-```bash
-python3 -m pip install --user -e ./backend
-```
-
-Run the API directly from `backend/`:
+With `DEMO_MODE=true`, the local SQLite default creates and seeds the deterministic demo schema. A non-demo deployment should use Alembic explicitly:
 
 ```bash
 cd backend
-python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8001
+alembic -c alembic.ini upgrade head
 ```
 
-Basic checks:
+## Five-minute demo
+
+1. Sign in as `analyst@demo.local` and open an alert.
+2. Start an investigation and inspect its phase, tool, observation, evidence, cost, and confidence trace.
+3. Use the Android release or inventory scenario to reach `awaiting_approval`.
+4. Sign in as `approver@demo.local`, approve the proposed synthetic action, and inspect the separate action execution record.
+5. Confirm that the investigation enters verification, records recovery evidence, and completes.
+6. Open policy evaluation to compare random, checklist, heuristic, and IQL results.
+
+Use the approver-only reset control to restore the same seeded data before another interview demonstration.
+
+## Policy modes
+
+| `AGENT_POLICY` | Behavior |
+| --- | --- |
+| `heuristic` | Default deterministic policy; complete demo with no external service |
+| `llm` | DeepSeek chooses a structured allow-listed diagnostic action; invalid JSON, timeout, or missing key falls back to heuristic and records degradation |
+| `iql` | Loads the offline IQL checkpoint; a missing or invalid checkpoint falls back to heuristic and records degradation |
+
+For LLM mode, set `LLM_API_KEY`, `LLM_API_BASE`, and `LLM_MODEL`. For IQL mode, set `IQL_CHECKPOINT` to a locally generated `.pt` file. Model weights and generated evaluation artifacts are intentionally excluded from Git.
+
+## Main API
+
+All business endpoints except login require a bearer token. Write endpoints use `Idempotency-Key`; high-risk decisions additionally use optimistic investigation versions.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /api/v1/auth/login` | Exchange demo credentials for a JWT |
+| `GET /api/v1/auth/me` | Read the authenticated user and role |
+| `GET /api/v1/experiments` | List synthetic experiments and funnel summaries |
+| `GET /api/v1/alerts` | List metric alerts |
+| `POST /api/v1/alerts/{id}/investigations` | Start an idempotent agent investigation |
+| `GET /api/v1/investigations/{id}` | Read status, steps, evidence, approvals, and actions |
+| `GET /api/v1/investigations/{id}/events` | Replay SSE trace events with `Last-Event-ID` |
+| `POST /api/v1/investigations/{id}/feedback` | Store root-cause feedback as untrusted data |
+| `POST /api/v1/approvals/{id}/decision` | Approve or reject as an approver |
+| `GET /api/v1/evaluations` | Read checked-in policy evaluation results |
+| `POST /api/v1/demo/reset` | Deterministically reset demo data as an approver |
+
+Error responses use `code`, `message`, and `trace_id`; validation errors also include `details`.
+
+## Repository layout
+
+```text
+backend/
+  alembic/                 ExperimentOps schema migration
+  app/
+    experiment_main.py     API, RBAC, SSE, and metrics entrypoint
+    simulator.py           deterministic six-scenario generator
+    experiment_tools.py    typed diagnostic tools and gateway
+    investigation_agent.py bounded orchestration and context
+    policy_runtime.py       heuristic, DeepSeek, and IQL routing
+    persistent_memory.py    evidence-linked incident memory
+    knowledge_retrieval.py  hybrid runbook retrieval
+    agentic_rl.py           offline environment, IQL, and evaluation
+    static/                 native operations console
+  tests/                    unit, API, agent, reliability, and security tests
+docs/superpowers/specs/     frozen product design
+docs/superpowers/plans/     implementation plan and commit workflow
+experiments/tool_use_alignment/ optional synthetic SFT/LoRA/DPO experiments
+```
+
+## Tests
 
 ```bash
-python3 -m compileall backend/app
-cd backend && pytest -q
-curl http://127.0.0.1:8001/healthz
+python -m compileall backend/app
+python -m pytest backend/tests -q
+docker compose config --quiet
 ```
 
-## Current Scope
+The suite covers deterministic generation, statistics, tool schemas, agent scenarios, policy fallback, memory lifecycle and retrieval, RBAC, approvals, outbox/events, migrations, observability, security, and offline RL reproducibility.
 
-- The current MVP focuses on text-based and PDF research assets.
-- The browser workspace is served by the backend and is designed for local use.
-- Redis stores resumable upload metadata and chunk bitmaps; MinIO stores uploaded chunks and composed source files.
-- OCR, report export, and broader workflow integration are still roadmap items.
+## Optional SFT/LoRA and DPO work
 
-## Documentation
+`experiments/tool_use_alignment/` generates synthetic growth-diagnostic tool-call data and contains optional SFT LoRA and DPO scripts. This is an experimental GPU extra, not a runtime dependency or a substitute for the guarded agent loop. The main acceptance path remains CPU-capable and works without fine-tuning.
 
-- [Architecture](docs/architecture.md)
-- [User Manual](docs/user-manual.md)
-- [Server Deployment](docs/server-deployment.md)
-- [Project Technical Reference](docs/project-technical-reference.md)
-- [Workflow Contract](specs/workflows/research-copilot.yaml)
+## Scope and limitations
+
+- Every bundled metric, event, feedback item, document, and evaluation episode is synthetic.
+- Pause and rollback actions are simulated; the project does not control a real experiment platform.
+- The deterministic simulator is useful for engineering validation but does not reproduce all real traffic, seasonality, delayed attribution, or organizational ambiguity.
+- The default dense encoder and reranker favor offline reproducibility over model quality; BGE integration is optional.
+- Qdrant and MinIO are provisioned as replaceable infrastructure boundaries but are not required by the default end-to-end demo.
+- Production adoption would require real analytics/experiment adapters, secret management, TLS, external identity, retention policies, and organization-specific runbooks.
+
+## Design documents
+
+- [ExperimentOps design specification](docs/superpowers/specs/2026-08-04-experiment-ops-agent-design.md)
+- [Implementation plan and version-control workflow](docs/superpowers/plans/2026-08-04-experiment-ops-agent-implementation.md)
+- [Synthetic data card](docs/synthetic-data-card.md)
 
 ## License
 
-No license file is included yet.
+No license file is currently included.

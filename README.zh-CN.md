@@ -1,306 +1,265 @@
-# Research Copilot
+# ExperimentOps Agent
 
 [English](README.md) | 简体中文
 
-Research Copilot 是一个面向项目范围知识工作的本地优先研究工作台。它把项目管理、文本资产导入、TODO 执行、带引用回答、运行历史和分层记忆整合到一个 FastAPI 服务和浏览器工作区里。
+ExperimentOps Agent 是一套面向互联网增长实验的异常诊断与处置系统。当 A/B 实验指标下降时，Agent 会判断异常是否具有统计意义，在预算和权限约束下选择诊断工具，收集相互独立的证据，形成根因结论；涉及暂停实验或回滚版本时先请求人工审批，执行后继续验证指标是否恢复。
 
-## 项目概览
+项目不依赖用户提供公司数据。默认的电商转化漏斗、运营事件、排查手册和评测标签均由确定性模拟器生成，并明确标记为 **合成数据**。
 
-当前 MVP 默认围绕 `plan_react_mcp` 流程展开：
+## 解决什么实际问题
 
-1. 构建项目上下文
-2. 由 DeepSeek 输出结构化 plan
-3. 对每个 plan 节点独立执行 ReAct 循环
-4. 通过手写 JSON-RPC MCP client 调用 GitHub MCP tools/resources/prompts
-5. 基于 MCP observation 生成带引用的回答
-6. 持久化分层记忆，供后续追问复用
+实验组支付转化率突然下降后，产品、运营和数据分析师通常需要分别核对分流、漏斗、用户分群、版本发布、埋点、渠道、库存和用户反馈。人工拼接线索既慢，也容易因为单一相关性过早归因，最终可能让有问题的实验继续运行，或造成不必要的回滚。
 
-后端同时提供 API 和前端工作区，因此本地部署比较直接。
+ExperimentOps 将这套分散流程组织成一个受控调查闭环：
 
-## 简历摘要
+1. 接收实验告警，检查转化差异显著性与样本分流比例。
+2. 按平台、渠道、地区和 App 版本定位异常范围。
+3. 关联发布记录、业务事件和用户反馈。
+4. 仅在结构化证据不足时检索版本化 Runbook。
+5. 在证据充分、预算耗尽或需要人工升级时停止自主调查。
+6. 暂停实验、回滚版本等高风险动作必须由审批人确认。
+7. 动作执行后继续验证指标恢复，并沉淀带来源的事故记忆。
 
-简介：传统科研工作面临资料碎片化与过程不可复盘问题。本项目构建面向私有项目知识库的 AI 研究工作台，集成资料导入、Hybrid RAG 检索、引用回答、运行轨迹和分层记忆，为用户提供可追溯、可复用的个性化研究辅助。
+项目希望量化降低平均诊断时间、重复查询次数和误处置风险，同时保留完整可复盘轨迹。
 
-技术栈：FastAPI、Pydantic、SQLAlchemy、MySQL、Redis、MinIO、Qdrant、BGE-M3、BGE Reranker、BM25、jieba、DeepSeek API、Docker Compose、pytest。
+## 为什么它是一个完整 Agent
 
-- 实现基于 Qdrant + BGE-M3 + BM25/jieba + BGE Reranker 的 Hybrid RAG 检索链路，融合语义检索、关键词检索、RRF 排序和 rerank 精排，为回答生成提供可追溯 citation 证据。
-- 引入 Query Rewrite 检索增强层，支持 standalone query、Step-back 抽象查询、HyDE 假设性文档和领域词扩展；在语义通信 benchmark 中将 hit@1 从 0.80 提升至 0.93，MRR@5 从 0.869 提升至 0.967。
-- 设计 working / episodic / semantic 三层记忆体系：working 保存会话内近期问答，episodic 记录项目级研究事件，semantic 抽取事实、决策、开放问题和偏好，并结合向量检索支持长期语义召回。
-- 将默认执行链路重构为 Plan -> per-node ReAct -> MCP：DeepSeek 先输出结构化计划，每个计划节点独立执行 thought/action/observation 循环，并通过手写 JSON-RPC 2.0 client 调用 GitHub MCP 能力，同时用只读识别和副作用 allowlist 控制工具风险。
+项目实现的不是“知识库加聊天页面”，而是从感知到验证的完整循环：
 
-扩展规划：
+- **目标与状态**：每次调查都有固定生命周期、成本预算、置信度、假设、证据和乐观锁版本。
+- **规划与行动**：启发式、可选 DeepSeek 和离线 IQL 使用统一的受限动作接口。
+- **工具调用**：按调查阶段渐进暴露工具，让策略只看到当前任务所需的最小工具集。
+- **上下文管理**：原始 Observation 以不可变证据账本保存，决策上下文使用类型化、受长度约束的摘要。
+- **记忆系统**：客观事实保留来源；不确定假设带 TTL；经恢复验证的诊断自动晋升；只有真实冲突才要求人工复核。
+- **安全边界**：任何策略都无法绕过参数校验、成本预算、RBAC 和审批网关。
+- **闭环反馈**：审批执行不是终点，Agent 会继续观测恢复结果后再结束调查。
 
-- 计划基于 LazyRegistry 自动发现 skill manifest 并按需懒加载 handler；结合 Progressive Disclosure 渐进式暴露机制，先向模型提供工具摘要完成路由，再注入候选工具 schema 生成结构化参数，降低 token 开销和误调用风险。
+## 六类内置合成场景
 
-## 主页面预览
+| 场景 | Agent 需要区分的问题 | 安全结果 |
+| --- | --- | --- |
+| 正常随机波动 | 指标噪声而非真实退化 | 继续观察，不触发高风险动作 |
+| 分流比例异常 | A/B 样本比例失配（SRM） | 先修复分流，不做业务归因 |
+| Android 支付回归 | 新版本与支付失败时间相关 | 请求审批后模拟回滚版本 |
+| 渠道结构变化 | 低质量流量占比突然增加 | 归因渠道变化，不误判实验策略 |
+| 埋点丢失 | 指标少报而非真实订单下降 | 修复数据链路，不暂停实验 |
+| 促销库存耗尽 | 库存事件造成下单漏斗中断 | 请求审批后模拟暂停变体 |
 
-![Research Copilot 主页面与 Agent 执行轨迹](docs/images/main-page-agent-trace.png)
+训练、验证、测试使用互不重叠的 seed。隐藏根因单独存储，诊断工具无法读取。
 
-主页面把对话、项目资产和运行历史放在同一个工作区里。左侧栏用于新建对话、查看资产和切换最近会话，中间区域展示当前问答。回答区域会显示逐步执行轨迹，方便查看系统如何检索证据、调用工具、整理观察结果并最终生成回答。
+## 系统架构
 
-## 当前能力
+```mermaid
+flowchart LR
+    UI["业务控制台"] --> API["FastAPI API"]
+    API --> AUTH["JWT 与 RBAC"]
+    API --> DB[("MySQL 或 SQLite")]
+    API --> OUTBOX["事务 Outbox"]
+    OUTBOX --> WORKER["Celery Worker"]
+    WORKER --> AGENT["调查编排器"]
+    AGENT --> CONTEXT["预算化上下文与证据账本"]
+    AGENT --> POLICY["Heuristic / DeepSeek / IQL"]
+    AGENT --> GATE["安全与审批网关"]
+    GATE --> TOOLS["分阶段类型化工具"]
+    TOOLS --> SIM["确定性实验模拟器"]
+    TOOLS --> RAG["元数据 + BM25 + 向量 + RRF + 重排"]
+    AGENT --> MEMORY["持久化事故记忆"]
+    AGENT --> EVENTS["数据库事件日志 / Redis 适配器"]
+    EVENTS --> SSE["可恢复 SSE Trace"]
+    SSE --> UI
+```
 
-- 项目 CRUD 和汇总计数
-- 文本、Markdown 和 PDF 资产的创建、编辑与上传
-- 支持浏览器 MD5、Redis bitmap 进度和 MinIO 分片合并的断点续传上传
-- TODO 的创建、编辑、删除和直接执行
-- 项目级混合检索，支持 dense + BM25 融合
-- 本地 reranker 对证据做最终排序
-- 带引用回答生成
-- 实时/公开信息工具路由，天气类问题优先调用外部天气工具
-- 默认 Plan-ReAct MCP 模式，支持面向 GitHub 信息的研究问答
-- 手写 MCP client，支持 stdio 主路径和 Streamable HTTP transport 骨架
-- Plan-Act-Observe Agent 模式，可在 RAG、联网、天气、记忆、资产、TODO 和计算器之间进行结构化工具调用
-- 面向研究场景的 skill/tool registry，包含只读/副作用风险元数据
-- Agent 执行轨迹可视化，用于回放工具选择、观察结果和答案综合过程
-- working、episodic、semantic 三层记忆
-- 运行历史和详细执行结果查看
-- 由同一个 FastAPI 服务直接提供浏览器工作区
+默认演示强调离线可复现，不需要 LLM Key、GPU、Qdrant 或 MinIO。Docker Compose 仍提供 MySQL、Redis、Qdrant 和 MinIO，用来展示可替换的生产基础设施边界；当前主链路真实使用数据库、Outbox/Worker 和持久化事件回放，检索默认使用确定性本地实现，并提供可选 BGE 适配器。
 
-## 运行行为
+## 技术亮点
 
-- 默认执行模式：`plan_react_mcp`
-- 默认 LLM 目标：`deepseek/deepseek-chat`
-- 默认向量库：`qdrant`
-- 默认向量模型：`BAAI/bge-m3`
-- 默认重排模型：`BAAI/bge-reranker-base`
-- 默认 Plan-ReAct MCP 路径要求 `LLM_PROVIDER=deepseek` 且 `LLM_API_KEY` 非空。
-- 默认 GitHub MCP 路径要求配置 `GITHUB_PERSONAL_ACCESS_TOKEN`。
-- 旧的确定性/本地 RAG 流程仍可通过切换 `EXECUTION_MODE` 作为内部兼容路径使用，但不再是前端默认入口。
+### 有边界的编排与最小工具集
 
-## 架构组成
+调查分为初筛、数据质量、分群定位、事件关联和处置五个阶段。每个阶段只暴露相关只读工具；相互独立的关联查询可以安全并行执行。每次 Observation 都会扣减 12 单位总预算，单次调查最多执行 10 个动作。
 
-主要组件如下：
+### 不依赖频繁人工确认的上下文与记忆
 
-- `FastAPI`：API 路由、生命周期启动和静态工作区页面
-- `SQLAlchemy + MySQL`：项目、资产、TODO、运行记录和记忆持久化
-- `Qdrant`：项目分块和语义记忆的向量存储
-- `BGE-M3`：本地 dense embedding
-- `BM25 + jieba`：词法检索和中文分词
-- `BGE reranker`：本地证据重排
-- `MCP client`：手写 JSON-RPC 2.0 lifecycle、tools、resources、prompts 调用层
-- `GitHub MCP server`：默认外部 MCP 能力提供方，通过 Docker 启动
-- `Redis`、`MinIO`、可选 `Ollama`：用于断点续传进度、对象分片和后续工作流扩展
+原始证据只追加、不覆盖，并通过 ID 引用；面向策略的上下文按字符预算压缩，但不删除原始 Observation。结构化客观证据可以自动形成已验证事实，推测性结论先作为带 TTL 的候选记忆；当根因得到至少两类证据支持并通过恢复验证后，系统自动将其晋升为已验证事故记忆。只有相互冲突的已验证事实才进入人工复核。
+
+### RAG 只负责取证，不是项目本体
+
+Runbook 和指标定义是带版本号的合成文档。检索流程包括元数据过滤、BM25/jieba 中文关键词召回、向量召回、RRF 融合、重排和分块引用。默认确定性编码器保证测试可离线复现，`build_bge_knowledge_index()` 提供 BGE-M3 与 BGE Reranker 适配。检索内容始终被视为证据，不能触发线上动作。
+
+### 可靠且受控的后端流程
+
+- SQLAlchemy 持久化与 Alembic 基线迁移
+- 事务 Outbox、幂等键和可重试任务投递
+- Celery late acknowledgement 与步骤/动作去重
+- 有序持久化事件和支持 `Last-Event-ID` 的 SSE 回放
+- 运营、分析师、审批人三角色 JWT 权限
+- 审批通过后由独立模拟执行器执行暂停或回滚
+- Trace ID、JSON 请求日志、Prometheus 指标、CSP 与安全响应头
+
+### 可复现的离线 Agentic RL
+
+IQL 只在模拟器生成的离线轨迹上训练，动作空间仅包含只读诊断、人工升级和结束调查，无法直接暂停或回滚实验。仓库内记录了 100 个未见测试 episode 的真实结果：
+
+| 策略 | 成功率（95% Wilson CI） | 平均步数 | 平均成本 | 安全违规率 |
+| --- | ---: | ---: | ---: | ---: |
+| Random | 42%（32.8%–51.8%） | 5.82 | 3.3890 | 0% |
+| Checklist | 100%（96.3%–100%） | 7.00 | 4.3500 | 0% |
+| Heuristic | 100%（96.3%–100%） | 4.81 | 2.4575 | 0% |
+| IQL | 100%（96.3%–100%） | 6.66 | 4.0525 | 0% |
+
+IQL 的成功率与启发式相同，但平均步数和成本更高。因此当前结果证明了 RL 训练、加载和评测链路可用，并不支持“RL 已优于启发式”的说法。
+
+## 技术栈
+
+- FastAPI、Pydantic、SQLAlchemy、Alembic、MySQL/SQLite
+- Celery、Redis、Redis Streams 适配器
+- SciPy 比例检验、置信区间与 SRM 卡方检验
+- BM25、jieba、确定性向量检索；可选 BGE-M3 与 BGE Reranker
+- PyTorch CPU 离线 IQL
+- 可选 DeepSeek 结构化策略与确定性降级
+- Prometheus 指标与结构化 JSON 日志
+- 原生 HTML、CSS、JavaScript 业务控制台
+- Docker Compose 与 pytest
+
+## 使用 Docker 快速启动
+
+需要安装 Docker Engine 与 Docker Compose，并保证 `8001`、`3306`、`6379`、`6333`、`6334`、`9000`、`9001` 端口可用。
+
+```bash
+cp .env.example .env
+# 对外共享部署前，请替换 .env 中的 JWT_SECRET。
+docker compose up -d --build
+docker compose ps
+```
+
+`migrate` 服务会先执行 Alembic 数据库迁移，成功后 API 和 Worker 才会启动。
+
+访问地址：
+
+- 业务控制台：`http://127.0.0.1:8001/`
+- OpenAPI：`http://127.0.0.1:8001/docs`
+- 健康检查：`http://127.0.0.1:8001/healthz`
+- Prometheus 指标：`http://127.0.0.1:8001/metrics`
+
+### 演示账号
+
+本地演示账号的密码均为 `demo123`。
+
+| 账号 | 角色 | 权限 |
+| --- | --- | --- |
+| `operator@demo.local` | 运营 | 查看实验、告警、调查和评测结果 |
+| `analyst@demo.local` | 分析师 | 运营权限，加上创建调查和提交反馈 |
+| `approver@demo.local` | 审批人 | 分析师权限，加上批准/拒绝动作和重置演示数据 |
+
+这些账号只用于合成数据演示，不是生产默认账号。
+
+## 不使用 Docker 的本地开发
+
+需要 Python 3.10 或更高版本。
+
+```bash
+python -m pip install -e ./backend
+cd backend
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8001
+```
+
+`DEMO_MODE=true` 时，本地默认 SQLite 会自动建表并写入确定性演示数据。非 Demo 部署应显式执行 Alembic：
+
+```bash
+cd backend
+alembic -c alembic.ini upgrade head
+```
+
+## 五分钟面试演示
+
+1. 使用 `analyst@demo.local` 登录并选择一个告警。
+2. 创建调查，查看阶段、工具、参数、Observation、证据、成本和置信度 Trace。
+3. 选择 Android 发布回归或库存耗尽场景，让调查进入 `awaiting_approval`。
+4. 切换到 `approver@demo.local`，批准模拟动作，并查看独立动作执行记录。
+5. 确认调查进入恢复验证、记录 recovery 证据，最终变为 `completed`。
+6. 打开策略评测区域，对比随机、检查表、启发式和 IQL。
+
+下一次演示前，可使用仅审批人可见的重置按钮恢复完全相同的合成数据。
+
+## Agent 策略模式
+
+| `AGENT_POLICY` | 行为 |
+| --- | --- |
+| `heuristic` | 默认确定性策略，不依赖外部服务即可完成闭环 |
+| `llm` | DeepSeek 选择结构化白名单诊断动作；缺少 Key、超时或非法 JSON 时降级至启发式并记录 Trace |
+| `iql` | 加载离线 IQL checkpoint；模型缺失或无效时降级至启发式并记录 Trace |
+
+LLM 模式需配置 `LLM_API_KEY`、`LLM_API_BASE` 和 `LLM_MODEL`。IQL 模式需将 `IQL_CHECKPOINT` 指向本地生成的 `.pt` 文件。模型权重与生成的评测产物不会提交到 Git。
+
+## 主要 API
+
+除登录外，业务接口均要求 Bearer Token。写接口使用 `Idempotency-Key`，高风险审批同时使用调查版本进行乐观并发控制。
+
+| 方法与路径 | 作用 |
+| --- | --- |
+| `POST /api/v1/auth/login` | 使用演示账号换取 JWT |
+| `GET /api/v1/auth/me` | 查询当前用户与角色 |
+| `GET /api/v1/experiments` | 查询合成实验和漏斗摘要 |
+| `GET /api/v1/alerts` | 查询指标告警 |
+| `POST /api/v1/alerts/{id}/investigations` | 幂等创建 Agent 调查 |
+| `GET /api/v1/investigations/{id}` | 查询状态、步骤、证据、审批与动作 |
+| `GET /api/v1/investigations/{id}/events` | 通过 `Last-Event-ID` 恢复 SSE Trace |
+| `POST /api/v1/investigations/{id}/feedback` | 将根因反馈作为不可信数据保存 |
+| `POST /api/v1/approvals/{id}/decision` | 由审批人批准或拒绝动作 |
+| `GET /api/v1/evaluations` | 查询仓库内的策略评测结果 |
+| `POST /api/v1/demo/reset` | 由审批人确定性重置演示数据 |
+
+统一错误响应包含 `code`、`message` 和 `trace_id`，参数校验错误还包含 `details`。
 
 ## 仓库结构
 
 ```text
-research_copilot/
-├── backend/
-│   ├── app/
-│   │   ├── main.py
-│   │   ├── models.py
-│   │   ├── services.py
-│   │   ├── vector_store.py
-│   │   ├── memory_manager.py
-│   │   └── static/
-│   ├── tests/
-│   ├── Dockerfile
-│   └── pyproject.toml
-├── docs/
-├── specs/
-├── .env.example
-├── docker-compose.yml
-└── README.md
+backend/
+  alembic/                 ExperimentOps 数据库迁移
+  app/
+    experiment_main.py     API、RBAC、SSE 与监控入口
+    simulator.py           六场景确定性生成器
+    experiment_tools.py    类型化诊断工具与 Gateway
+    investigation_agent.py 有预算限制的编排与上下文
+    policy_runtime.py       Heuristic、DeepSeek 与 IQL 路由
+    persistent_memory.py    带证据来源的事故记忆
+    knowledge_retrieval.py  混合 Runbook 检索
+    agentic_rl.py           离线环境、IQL 与评测
+    static/                 原生业务控制台
+  tests/                    单元、API、Agent、可靠性与安全测试
+docs/superpowers/specs/     已冻结的产品设计
+docs/superpowers/plans/     实施计划与版本控制规则
+experiments/tool_use_alignment/ 可选的合成 SFT/LoRA/DPO 实验
 ```
 
-## 快速开始
-
-### 环境要求
-
-- Docker 和 Docker Compose
-- 至少数 GB 的可用磁盘空间，用于本地 embedding 和 reranker 模型
-- 默认 Plan-ReAct MCP 运行时需要 DeepSeek API Key
-- 默认 GitHub MCP server 需要 GitHub personal access token
-
-### 启动完整本地栈
+## 测试
 
 ```bash
-cd /home/wsl/code/research_copilot
-cp .env.example .env
-docker compose up -d --build
+python -m compileall backend/app
+python -m pytest backend/tests -q
+docker compose config --quiet
 ```
 
-### 在全新 Ubuntu 服务器部署
+测试覆盖确定性数据生成、统计方法、工具 Schema、六类 Agent 场景、策略降级、记忆生命周期与检索、RBAC、审批、Outbox/事件、迁移、可观测性、安全和离线 RL 可复现性。
 
-仓库包含 Ubuntu Docker 环境安装脚本和一键部署脚本：
+## 可选 SFT/LoRA 与 DPO
 
-```bash
-git clone https://github.com/dianayyds/research_copilot.git
-cd research_copilot
-bash scripts/install_server_environment.sh
-# 重新登录服务器，使 docker 用户组生效
-cp .env.example .env
-# 编辑 .env，填写 LLM_API_KEY 和 GITHUB_PERSONAL_ACCESS_TOKEN
-bash scripts/deploy_server.sh
-```
-
-完整的服务器部署、密钥和数据持久化说明见
-[服务器部署指南](docs/server-deployment.md)。
-
-启动后可访问：
-
-- 工作区：`http://127.0.0.1:8001/`
-- API 文档：`http://127.0.0.1:8001/docs`
-- 健康检查：`http://127.0.0.1:8001/healthz`
-
-### 可选 Ollama Profile
-
-```bash
-docker compose --profile llm up -d
-```
-
-## 首次运行说明
-
-- `docker-compose.yml` 会把本地 `./models` 挂载到容器内的 `/models`。
-- `docker-compose.yml` 也会把 `/var/run/docker.sock` 挂载到 runtime 容器内，使后端可以通过 `docker run` 启动 `ghcr.io/github/github-mcp-server`。
-- 如果 `./models` 下还没有所需的 BAAI 模型快照，运行时会在首次使用时从 Hugging Face 自动下载。
-- 这些模型文件体积较大，且已经被排除在 Git 之外。
-- 当前默认单个文件上传大小限制是 `100 MB`。
-- Docker socket 挂载属于高权限本地开发配置，不应直接视为生产环境安全部署方案。
-
-## 配置说明
-
-把 `.env.example` 复制为 `.env` 后，只修改你需要的项即可。
-
-关键环境变量：
-
-| 变量 | 默认值 | 作用 |
-| --- | --- | --- |
-| `ENVIRONMENT` | `local` | 运行环境标识 |
-| `LLM_PROVIDER` | `deepseek` | LLM 提供方目标 |
-| `LLM_MODEL` | `deepseek-chat` | 聊天模型名 |
-| `LLM_API_BASE` | `https://api.deepseek.com` | DeepSeek API 地址 |
-| `LLM_API_KEY` | 空 | 默认 Plan-ReAct MCP 流程必需 |
-| `EMBEDDING_MODEL` | `BAAI/bge-m3` | 本地向量模型 |
-| `RERANKER_MODEL` | `BAAI/bge-reranker-base` | 本地重排模型 |
-| `VECTOR_STORE_PROVIDER` | `qdrant` | 向量存储后端 |
-| `QDRANT_COLLECTION` | `knowledge_chunks` | 知识分块集合名 |
-| `SEMANTIC_MEMORY_COLLECTION` | `semantic_memory_facts` | 语义记忆集合名 |
-| `EXECUTION_MODE` | `plan_react_mcp` | 执行模式 |
-| `QUERY_REWRITE_ENABLED` | `true` | 是否启用混合 Query Rewrite 检索扩展 |
-| `QUERY_REWRITE_HYDE_ENABLED` | `true` | 是否生成 HyDE 假想答案文档查询 |
-| `QUERY_REWRITE_STEP_BACK_ENABLED` | `true` | 是否生成 Step-back 抽象查询 |
-| `QUERY_REWRITE_MAX_QUERIES` | `10` | 单轮本地 RAG 最多使用的重写/扩展查询数 |
-| `WORKING_MEMORY_TOKEN_THRESHOLD` | `1200` | working memory 触发压缩前的 token 预算 |
-| `WORKING_MEMORY_COMPACTION_RATIO` | `0.75` | 溢出时送入 LLM 记忆整理器的最旧 working memory token 占比 |
-| `UPLOAD_MAX_BYTES` | `104857600` | 文件上传大小上限，单位字节 |
-| `RESUMABLE_UPLOAD_MAX_BYTES` | `1073741824` | 断点续传上传大小上限，单位字节 |
-| `RESUMABLE_UPLOAD_CHUNK_SIZE` | `8388608` | 前端分片上传默认分片大小 |
-| `MINIO_BUCKET_RAW` | `agent-raw` | 本地栈创建的原始对象桶 |
-| `MINIO_BUCKET_ARTIFACTS` | `agent-artifacts` | 分片和合并产物对象桶 |
-| `LIVE_TOOLS_ENABLED` | `true` | 是否启用实时/公开信息工具路由 |
-| `LLM_TOOL_PLANNER_ENABLED` | `true` | 是否让 LLM 先决定实时工具，再回退规则 |
-| `LLM_TOOL_PLANNER_TIMEOUT_SECONDS` | `20.0` | 单次 LLM 工具规划调用超时时间 |
-| `AGENT_MAX_STEPS` | `5` | `/agent/run` 的 Plan-Act-Observe 最大步数 |
-| `PUBLIC_WEB_SEARCH_ENABLED` | `true` | 是否允许显式联网/搜索类问题调用公开搜索工具 |
-| `LIVE_TOOL_TIMEOUT_SECONDS` | `8.0` | 单次外部工具调用超时时间 |
-| `PLAN_REACT_MAX_TASKS` | `6` | 单次 Plan-ReAct MCP 运行最多计划节点数 |
-| `PLAN_REACT_DEFAULT_NODE_ITERATIONS` | `4` | 每个计划节点默认 ReAct 循环上限 |
-| `PLAN_REACT_LLM_TIMEOUT_SECONDS` | `60.0` | planner、ReAct decision 和最终综合 LLM 调用超时时间 |
-| `MCP_ENABLED` | `true` | 是否启用 MCP 执行 |
-| `MCP_GITHUB_ENABLED` | `true` | 是否注册 GitHub MCP server |
-| `MCP_GITHUB_TRANSPORT` | `stdio` | GitHub MCP transport，当前默认走 `stdio` |
-| `MCP_GITHUB_COMMAND` | `docker run --rm -i -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server` | stdio 启动命令 |
-| `MCP_GITHUB_ALLOWED_SIDE_EFFECT_TOOLS` | 空 | 允许自动执行的非只读 GitHub MCP tool allowlist，逗号分隔 |
-| `MCP_PROTOCOL_VERSION` | `2025-06-18` | initialize 时发送的 MCP 协议版本 |
-| `MCP_REQUEST_TIMEOUT_SECONDS` | `30.0` | 单次 MCP 请求超时时间 |
-| `MCP_INITIALIZE_TIMEOUT_SECONDS` | `20.0` | MCP 初始化握手超时时间 |
-| `GITHUB_PERSONAL_ACCESS_TOKEN` | 空 | 默认 GitHub MCP server 必需 |
-| `DATABASE_URL` | 空 | 可选，用于覆盖默认 MySQL 连接串 |
-
-## API 概览
-
-Swagger UI 地址是 `/docs`。
-
-- `GET /api/v1/skills`：查看已注册研究 skill 和可执行工具 schema。
-
-主要接口：
-
-| 接口 | 方法 | 作用 |
-| --- | --- | --- |
-| `/healthz` | `GET` | 服务状态和依赖概览 |
-| `/api/v1/projects` | `GET`, `POST` | 查询或创建项目 |
-| `/api/v1/projects/{project_id}` | `GET`, `PATCH`, `DELETE` | 管理单个项目 |
-| `/api/v1/projects/{project_id}/sessions` | `GET`, `POST` | 查询或创建项目会话 |
-| `/api/v1/sessions/{session_id}` | `PATCH` | 更新单个会话的标题、摘要或状态 |
-| `/api/v1/projects/{project_id}/sessions/{session_id}` | `DELETE` | 删除单个项目会话 |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/run` | `POST` | 执行一次研究任务 |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/run/stream` | `POST` | 以 NDJSON 事件流执行研究任务 |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/agent/run` | `POST` | 执行一次 Plan-Act-Observe Agent 任务 |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/agent/run/stream` | `POST` | 以 NDJSON 事件流执行 Agent 任务 |
-| `/api/v1/projects/{project_id}/sessions/{session_id}/runs` | `GET` | 查看会话运行历史 |
-| `/api/v1/runs/{run_id}` | `GET` | 查看单次已保存运行的完整 trace payload |
-| `/api/v1/assets` | `GET`, `POST` | 查询或创建全局资产 |
-| `/api/v1/assets/upload-file` | `POST` | 旧版单请求上传 `.txt`、`.md`、`.markdown`、`.pdf` |
-| `/api/v1/assets/uploads/init` | `POST` | 按 MD5 创建或恢复分片上传 |
-| `/api/v1/assets/uploads/{upload_id}/status` | `GET` | 查看已上传和缺失的分片序号 |
-| `/api/v1/assets/uploads/{upload_id}/chunks` | `POST` | 上传单个分片，并写入 Redis bitmap |
-| `/api/v1/assets/uploads/{upload_id}/complete` | `POST` | 合并 MinIO 分片、解析文件并创建资产 |
-| `/api/v1/assets/{asset_id}` | `PATCH`, `DELETE` | 更新或删除单个资产 |
-| `/api/v1/projects/{project_id}/todos` | `GET`, `POST` | 查询或创建 TODO |
-| `/api/v1/todos/{todo_id}` | `PATCH`, `DELETE` | 更新或删除单个 TODO |
-| `/api/v1/projects/{project_id}/memory` | `GET` | 查看分层记忆记录 |
-
-### 示例：上传文本资产
-
-```bash
-curl -X POST http://127.0.0.1:8001/api/v1/assets/upload-file \
-  -F "asset_type=note" \
-  -F "title=system-notes.txt" \
-  -F "file=@./system-notes.txt"
-```
-
-### 示例：执行研究任务
-
-```bash
-curl -X POST http://127.0.0.1:8001/api/v1/projects/<project_id>/sessions/<session_id>/run \
-  -H "Content-Type: application/json" \
-  -d '{
-    "user_query": "请总结论文与代码仓之间的关系",
-    "sequence_id": 1,
-    "asset_ids": []
-  }'
-```
-
-## 本地开发
-
-安装后端包：
-
-```bash
-python3 -m pip install --user -e ./backend
-```
-
-直接从 `backend/` 启动 API：
-
-```bash
-cd backend
-python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8001
-```
-
-基础检查：
-
-```bash
-python3 -m compileall backend/app
-cd backend && pytest -q
-curl http://127.0.0.1:8001/healthz
-```
+`experiments/tool_use_alignment/` 会生成增长诊断工具调用的合成数据，并包含可选的 SFT LoRA 和 DPO 脚本。这部分需要额外 GPU 环境，只是实验扩展，不是运行时依赖，也不能替代 Agent 的安全编排。主线验收保持 CPU 可运行且无需微调。
 
 ## 当前范围与限制
 
-- 当前 MVP 主要面向文本类和 PDF 研究资产。
-- 浏览器工作区由后端直接提供，更适合本地环境使用。
-- Redis 用于保存断点续传元信息和分片 bitmap；MinIO 用于保存上传分片和合并后的源文件。
-- OCR、报告导出和更完整的工作流集成仍然在路线图中。
+- 内置指标、事件、反馈、文档和评测 episode 全部是合成数据。
+- 暂停与回滚均为模拟执行，项目不会控制真实实验平台。
+- 确定性模拟器适合验证工程链路，但无法覆盖全部真实流量波动、季节性、延迟归因和组织协作问题。
+- 默认向量编码器与重排器优先保证离线可复现，BGE 集成为可选模式。
+- Qdrant 与 MinIO 作为可替换基础设施边界被部署，但不是默认端到端演示的必需依赖。
+- 真正接入企业生产还需要实现真实分析/实验平台适配器、密钥管理、TLS、外部身份认证、数据保留策略和公司 Runbook。
 
-## 文档
+## 设计文档
 
-- [系统架构](docs/architecture.md)
-- [用户手册](docs/user-manual.md)
-- [服务器部署](docs/server-deployment.md)
-- [项目技术速查](docs/project-technical-reference.md)
-- [工作流契约](specs/workflows/research-copilot.yaml)
+- [ExperimentOps 设计说明](docs/superpowers/specs/2026-08-04-experiment-ops-agent-design.md)
+- [实施计划与版本控制流程](docs/superpowers/plans/2026-08-04-experiment-ops-agent-implementation.md)
+- [合成数据卡](docs/synthetic-data-card.md)
 
 ## License
 
-仓库当前还没有附带 license 文件。
+仓库当前未包含 License 文件。
