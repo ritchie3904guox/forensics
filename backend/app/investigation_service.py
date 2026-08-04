@@ -19,6 +19,7 @@ from app.experiment_store import (
 )
 from app.investigation_agent import InvestigationAgent
 from app.persistent_memory import PersistentIncidentMemoryRepository
+from app.policy_runtime import InvestigationPolicyRouter
 from app.simulator import generate_scenario
 
 
@@ -38,10 +39,12 @@ class InvestigationService:
         store: ExperimentStore,
         action_executor: SyntheticActionExecutor | None = None,
         memory_repository: PersistentIncidentMemoryRepository | None = None,
+        policy_router: InvestigationPolicyRouter | None = None,
     ):
         self.store = store
         self.action_executor = action_executor or SyntheticActionExecutor()
         self.memory_repository = memory_repository or PersistentIncidentMemoryRepository(store)
+        self.policy_router = policy_router or InvestigationPolicyRouter()
 
     def run_if_needed(self, investigation_id: str) -> dict:
         if self.store.has_investigation_steps(investigation_id):
@@ -61,7 +64,13 @@ class InvestigationService:
             limit=3,
         )
         recalled_memories = tuple((item.memory.id, item.memory.text) for item in recalled)
-        result = InvestigationAgent().run(scenario, recalled_memories=recalled_memories)
+        with self.store.session_factory() as db:
+            requested_policy = db.get(InvestigationRecord, investigation_id).policy
+        result = self.policy_router.run(
+            requested_policy,
+            scenario,
+            recalled_memories=recalled_memories,
+        )
 
         with self.store.session_factory.begin() as db:
             investigation = db.get(InvestigationRecord, investigation_id)
@@ -78,7 +87,11 @@ class InvestigationService:
                         event_key=f"{investigation_id}:started",
                         investigation_id=investigation_id,
                         event_type="investigation.started",
-                        payload={"policy": investigation.policy, "budget": investigation.budget_remaining},
+                        payload={
+                            "policy_requested": result.policy_requested,
+                            "policy_used": result.policy_used,
+                            "budget": investigation.budget_remaining,
+                        },
                     )
                 )
                 evidence_ids: dict[str, str] = {}
@@ -127,6 +140,9 @@ class InvestigationService:
                         )
                     )
                 investigation.status = result.status
+                investigation.policy_used = result.policy_used
+                investigation.degraded = result.degraded
+                investigation.degradation_reason = result.degradation_reason
                 investigation.recalled_memory_ids = [memory_id for memory_id, _ in recalled_memories]
                 investigation.root_cause = result.root_cause
                 investigation.confidence = result.confidence
@@ -134,6 +150,19 @@ class InvestigationService:
                 investigation.proposed_action = result.proposed_action
                 investigation.budget_remaining = result.budget_remaining
                 investigation.version += 1
+                if result.degraded:
+                    db.add(
+                        InvestigationEventRecord(
+                            event_key=f"{investigation_id}:policy:degraded",
+                            investigation_id=investigation_id,
+                            event_type="policy.degraded",
+                            payload={
+                                "requested": result.policy_requested,
+                                "used": result.policy_used,
+                                "reason": result.degradation_reason,
+                            },
+                        )
+                    )
                 if result.status == "awaiting_approval":
                     approval_id = f"approval_{uuid4().hex[:20]}"
                     db.add(

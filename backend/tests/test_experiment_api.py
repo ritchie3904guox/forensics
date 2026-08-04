@@ -31,6 +31,16 @@ def make_app(tmp_path: Path):
     )
 
 
+def make_iql_fallback_app(tmp_path: Path):
+    return create_experiment_app(
+        database_url=f"sqlite:///{(tmp_path / 'experiment_ops_iql.db').as_posix()}",
+        jwt_secret="test-secret-with-at-least-thirty-two-bytes",
+        demo_mode=True,
+        agent_policy="iql",
+        iql_checkpoint=tmp_path / "missing-policy.pt",
+    )
+
+
 async def login(client: httpx.AsyncClient, email: str) -> str:
     response = await client.post("/api/v1/auth/login", json={"email": email, "password": "demo123"})
     assert response.status_code == 200
@@ -203,3 +213,24 @@ async def test_demo_reset_requires_approver(tmp_path: Path) -> None:
     assert forbidden.status_code == 403
     assert reset.status_code == 200
     assert reset.json() == {"status": "reset", "experiments": 6}
+
+
+async def test_configured_policy_degradation_is_persisted_and_traced(tmp_path: Path) -> None:
+    app = make_iql_fallback_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            analyst = await login(client, "analyst@demo.local")
+            alerts = await client.get("/api/v1/alerts", headers=bearer(analyst))
+            response = await client.post(
+                f"/api/v1/alerts/{alerts.json()[0]['id']}/investigations",
+                headers={**bearer(analyst), "Idempotency-Key": "iql-fallback"},
+            )
+            events = await client.get(
+                f"/api/v1/investigations/{response.json()['id']}/events",
+                headers=bearer(analyst),
+            )
+
+    assert response.json()["policy"] == "iql"
+    assert response.json()["policy_used"] == "heuristic"
+    assert response.json()["degraded"] is True
+    assert "policy.degraded" in events.text

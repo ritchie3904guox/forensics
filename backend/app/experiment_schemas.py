@@ -51,6 +51,9 @@ class InvestigationResponse(BaseModel):
     alert_id: str
     status: str
     policy: str
+    policy_used: str = "heuristic"
+    degraded: bool = False
+    degradation_reason: str = ""
     budget_remaining: float
     version: int
     root_cause: str = ""

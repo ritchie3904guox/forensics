@@ -67,6 +67,10 @@ class InvestigationResult:
     budget_remaining: float
     steps: tuple[InvestigationStep, ...]
     evidence: tuple[AgentEvidence, ...]
+    policy_requested: str = "heuristic"
+    policy_used: str = "heuristic"
+    degraded: bool = False
+    degradation_reason: str = ""
 
 
 @dataclass

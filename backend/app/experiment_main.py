@@ -29,6 +29,7 @@ from app.investigation_service import (
     InvestigationVersionConflictError,
 )
 from app.outbox import OutboxDispatcher
+from app.policy_runtime import InvestigationPolicyRouter
 
 
 def create_experiment_app(
@@ -37,9 +38,22 @@ def create_experiment_app(
     jwt_secret: str,
     demo_mode: bool,
     static_directory: Path | None = None,
+    agent_policy: str = "heuristic",
+    iql_checkpoint: Path | None = None,
+    llm_api_key: str = "",
+    llm_api_base: str = "https://api.deepseek.com",
+    llm_model: str = "deepseek-chat",
 ) -> FastAPI:
+    if agent_policy not in {"heuristic", "iql", "llm"}:
+        raise ValueError(f"Unsupported AGENT_POLICY: {agent_policy}")
     store = ExperimentStore(database_url)
-    investigation_service = InvestigationService(store)
+    policy_router = InvestigationPolicyRouter(
+        iql_checkpoint=iql_checkpoint,
+        llm_api_key=llm_api_key,
+        llm_api_base=llm_api_base,
+        llm_model=llm_model,
+    )
+    investigation_service = InvestigationService(store, policy_router=policy_router)
     outbox_dispatcher = OutboxDispatcher(store, investigation_service)
     bearer = HTTPBearer(auto_error=False)
 
@@ -60,6 +74,7 @@ def create_experiment_app(
     app.state.jwt_secret = jwt_secret
     app.state.demo_mode = demo_mode
     app.state.outbox_dispatcher = outbox_dispatcher
+    app.state.agent_policy = agent_policy
     static_dir = static_directory or Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
@@ -139,7 +154,7 @@ def create_experiment_app(
         idempotency_key: str = Header(alias="Idempotency-Key", min_length=4, max_length=160),
     ) -> InvestigationResponse:
         try:
-            record = store.create_investigation(alert_id, user.id, idempotency_key, "heuristic")
+            record = store.create_investigation(alert_id, user.id, idempotency_key, agent_policy)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         outbox_dispatcher.dispatch_pending(aggregate_id=record.id)

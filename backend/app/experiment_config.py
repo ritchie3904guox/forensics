@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from pydantic import BaseModel, Field
 
@@ -22,7 +23,11 @@ class ExperimentOpsSettings(BaseModel):
     )
     demo_mode: bool = env_bool("DEMO_MODE", True)
     agent_policy: str = os.getenv("AGENT_POLICY", "heuristic")
+    iql_checkpoint: Path = Path(os.getenv("IQL_CHECKPOINT", "artifacts/iql/policy.pt"))
     redis_url: str = os.getenv("REDIS_URL", "redis://redis:6379/0")
+    llm_api_key: str = os.getenv("LLM_API_KEY", "")
+    llm_api_base: str = os.getenv("LLM_API_BASE", "https://api.deepseek.com")
+    llm_model: str = os.getenv("LLM_MODEL", "deepseek-chat")
 
 
 settings = ExperimentOpsSettings()

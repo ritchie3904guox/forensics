@@ -71,6 +71,9 @@ class InvestigationRecord(ExperimentBase):
     created_by: Mapped[str] = mapped_column(ForeignKey("experiment_users.id"))
     status: Mapped[str] = mapped_column(String(32), default="pending")
     policy: Mapped[str] = mapped_column(String(24), default="heuristic")
+    policy_used: Mapped[str] = mapped_column(String(24), default="heuristic")
+    degraded: Mapped[bool] = mapped_column(default=False)
+    degradation_reason: Mapped[str] = mapped_column(String(500), default="")
     budget_remaining: Mapped[float] = mapped_column(Float, default=12.0)
     version: Mapped[int] = mapped_column(default=1)
     root_cause: Mapped[str] = mapped_column(String(100), default="")
@@ -430,6 +433,9 @@ class ExperimentStore:
                 "alert_id": investigation.alert_id,
                 "status": investigation.status,
                 "policy": investigation.policy,
+                "policy_used": investigation.policy_used,
+                "degraded": investigation.degraded,
+                "degradation_reason": investigation.degradation_reason,
                 "budget_remaining": investigation.budget_remaining,
                 "version": investigation.version,
                 "root_cause": investigation.root_cause,
