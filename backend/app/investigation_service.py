@@ -12,8 +12,10 @@ from app.experiment_store import (
     EvidenceRecord,
     ExperimentStore,
     IdempotencyRecord,
+    InvestigationEventRecord,
     InvestigationRecord,
     InvestigationStepRecord,
+    OutboxEventRecord,
 )
 from app.investigation_agent import InvestigationAgent
 from app.simulator import generate_scenario
@@ -56,6 +58,14 @@ class InvestigationService:
                 )
             )
             if already_persisted is None:
+                db.add(
+                    InvestigationEventRecord(
+                        event_key=f"{investigation_id}:started",
+                        investigation_id=investigation_id,
+                        event_type="investigation.started",
+                        payload={"policy": investigation.policy, "budget": investigation.budget_remaining},
+                    )
+                )
                 evidence_ids: dict[str, str] = {}
                 for item in result.evidence:
                     stored_id = f"{investigation_id}_{item.id}"
@@ -85,6 +95,22 @@ class InvestigationService:
                             batch_id=step.batch_id,
                         )
                     )
+                    db.add(
+                        InvestigationEventRecord(
+                            event_key=f"{investigation_id}:step:{step.sequence}",
+                            investigation_id=investigation_id,
+                            event_type="tool.completed",
+                            payload={
+                                "sequence": step.sequence,
+                                "phase": step.phase.value,
+                                "action": step.action,
+                                "observation": step.observation,
+                                "evidence_id": evidence_ids[step.evidence_id],
+                                "budget_remaining": step.budget_remaining,
+                                "batch_id": step.batch_id,
+                            },
+                        )
+                    )
                 investigation.status = result.status
                 investigation.root_cause = result.root_cause
                 investigation.confidence = result.confidence
@@ -93,12 +119,34 @@ class InvestigationService:
                 investigation.budget_remaining = result.budget_remaining
                 investigation.version += 1
                 if result.status == "awaiting_approval":
+                    approval_id = f"approval_{uuid4().hex[:20]}"
                     db.add(
                         ApprovalRequestRecord(
-                            id=f"approval_{uuid4().hex[:20]}",
+                            id=approval_id,
                             investigation_id=investigation_id,
                             action=result.proposed_action,
                             requested_by=investigation.created_by,
+                        )
+                    )
+                    db.add(
+                        InvestigationEventRecord(
+                            event_key=f"{investigation_id}:approval:requested",
+                            investigation_id=investigation_id,
+                            event_type="approval.requested",
+                            payload={"approval_id": approval_id, "action": result.proposed_action},
+                        )
+                    )
+                else:
+                    db.add(
+                        InvestigationEventRecord(
+                            event_key=f"{investigation_id}:completed",
+                            investigation_id=investigation_id,
+                            event_type="investigation.completed",
+                            payload={
+                                "root_cause": result.root_cause,
+                                "confidence": result.confidence,
+                                "action_executed": False,
+                            },
                         )
                     )
 
@@ -148,40 +196,47 @@ class InvestigationService:
                     investigation.status = "completed"
                     investigation.summary = f"{investigation.summary} Proposed action was rejected by an approver."
                     investigation.version += 1
-                else:
-                    approval.status = "approved"
-                    investigation.status = "verifying"
-                    execution = self.action_executor.execute(approval.action, investigation.id)
-                    verification = self.action_executor.verify_recovery(investigation.id, execution)
                     db.add(
-                        ActionExecutionRecord(
-                            id=f"execution_{uuid4().hex[:20]}",
-                            approval_id=approval.id,
+                        InvestigationEventRecord(
+                            event_key=f"{investigation.id}:approval:rejected",
                             investigation_id=investigation.id,
-                            action=approval.action,
-                            result={
-                                "gateway": execution.gateway,
-                                "outcome": "executed" if execution.executed else "failed",
-                                "online_impact": execution.online_impact,
+                            event_type="approval.rejected",
+                            payload={"approval_id": approval.id, "comment": comment},
+                        )
+                    )
+                    db.add(
+                        InvestigationEventRecord(
+                            event_key=f"{investigation.id}:completed",
+                            investigation_id=investigation.id,
+                            event_type="investigation.completed",
+                            payload={
+                                "root_cause": investigation.root_cause,
+                                "confidence": investigation.confidence,
+                                "action_executed": False,
+                                "recovery_verified": False,
                             },
                         )
                     )
-                    recovery_id = f"{investigation.id}_recovery"
+                else:
+                    approval.status = "approved"
+                    investigation.status = "verifying"
+                    investigation.version += 1
                     db.add(
-                        EvidenceRecord(
-                            id=recovery_id,
+                        InvestigationEventRecord(
+                            event_key=f"{investigation.id}:approval:approved",
                             investigation_id=investigation.id,
-                            evidence_type="recovery",
-                            summary="Synthetic post-action metrics returned to the expected range.",
-                            payload={"recovered": verification.recovered, "source": verification.source},
+                            event_type="approval.approved",
+                            payload={"approval_id": approval.id, "action": approval.action},
                         )
                     )
-                    approval.status = "executed"
-                    investigation.action_executed = True
-                    investigation.recovery_verified = verification.recovered
-                    investigation.status = "completed"
-                    investigation.summary = f"{investigation.summary} Recovery was verified after approved simulation."
-                    investigation.version += 2
+                    db.add(
+                        OutboxEventRecord(
+                            id=f"outbox_{uuid4().hex[:20]}",
+                            aggregate_id=investigation.id,
+                            event_type="action.execution_requested",
+                            payload={"approval_id": approval.id, "investigation_id": investigation.id},
+                        )
+                    )
                 db.add(
                     IdempotencyRecord(
                         id=f"idem_{uuid4().hex[:20]}",
@@ -189,6 +244,92 @@ class InvestigationService:
                         idempotency_key=idempotency_key,
                         operation=operation,
                         resource_id=investigation_id,
+                    )
+                )
+
+        detail = self.store.investigation_detail(investigation_id)
+        assert detail is not None
+        return detail
+
+    def execute_approved_action(self, approval_id: str) -> dict:
+        with self.store.session_factory() as db:
+            approval = db.get(ApprovalRequestRecord, approval_id)
+            if approval is None:
+                raise LookupError("Approval not found")
+            investigation_id = approval.investigation_id
+            existing = db.scalar(
+                select(ActionExecutionRecord).where(ActionExecutionRecord.approval_id == approval_id)
+            )
+            if existing is not None:
+                detail = self.store.investigation_detail(investigation_id)
+                assert detail is not None
+                return detail
+            if approval.status != "approved":
+                raise ApprovalConflictError("Action execution requires an approved request")
+            action = approval.action
+
+        execution = self.action_executor.execute(action, investigation_id)
+        verification = self.action_executor.verify_recovery(investigation_id, execution)
+        with self.store.session_factory.begin() as db:
+            approval = db.get(ApprovalRequestRecord, approval_id)
+            investigation = db.get(InvestigationRecord, investigation_id)
+            if approval is None or investigation is None:
+                raise LookupError("Approval or investigation not found")
+            existing = db.scalar(
+                select(ActionExecutionRecord).where(ActionExecutionRecord.approval_id == approval_id)
+            )
+            if existing is None:
+                db.add(
+                    ActionExecutionRecord(
+                        id=f"execution_{uuid4().hex[:20]}",
+                        approval_id=approval.id,
+                        investigation_id=investigation.id,
+                        action=approval.action,
+                        result={
+                            "gateway": execution.gateway,
+                            "outcome": "executed" if execution.executed else "failed",
+                            "online_impact": execution.online_impact,
+                        },
+                    )
+                )
+                db.add(
+                    EvidenceRecord(
+                        id=f"{investigation.id}_recovery",
+                        investigation_id=investigation.id,
+                        evidence_type="recovery",
+                        summary="Synthetic post-action metrics returned to the expected range.",
+                        payload={"recovered": verification.recovered, "source": verification.source},
+                    )
+                )
+                approval.status = "executed"
+                investigation.action_executed = True
+                investigation.recovery_verified = verification.recovered
+                investigation.status = "completed"
+                investigation.summary = f"{investigation.summary} Recovery was verified after approved simulation."
+                investigation.version += 1
+                db.add(
+                    InvestigationEventRecord(
+                        event_key=f"{investigation.id}:approval:executed",
+                        investigation_id=investigation.id,
+                        event_type="approval.executed",
+                        payload={
+                            "approval_id": approval.id,
+                            "action": approval.action,
+                            "online_impact": execution.online_impact,
+                        },
+                    )
+                )
+                db.add(
+                    InvestigationEventRecord(
+                        event_key=f"{investigation.id}:completed",
+                        investigation_id=investigation.id,
+                        event_type="investigation.completed",
+                        payload={
+                            "root_cause": investigation.root_cause,
+                            "confidence": investigation.confidence,
+                            "action_executed": True,
+                            "recovery_verified": verification.recovered,
+                        },
                     )
                 )
 

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.experiment_auth import create_access_token, decode_access_token
@@ -25,11 +26,13 @@ from app.investigation_service import (
     InvestigationService,
     InvestigationVersionConflictError,
 )
+from app.outbox import OutboxDispatcher
 
 
 def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool) -> FastAPI:
     store = ExperimentStore(database_url)
     investigation_service = InvestigationService(store)
+    outbox_dispatcher = OutboxDispatcher(store, investigation_service)
     bearer = HTTPBearer(auto_error=False)
 
     @asynccontextmanager
@@ -48,6 +51,7 @@ def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool
     app.state.store = store
     app.state.jwt_secret = jwt_secret
     app.state.demo_mode = demo_mode
+    app.state.outbox_dispatcher = outbox_dispatcher
 
     @app.middleware("http")
     async def trace_middleware(request: Request, call_next):
@@ -128,7 +132,9 @@ def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool
             record = store.create_investigation(alert_id, user.id, idempotency_key, "heuristic")
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        detail = investigation_service.run_if_needed(record.id)
+        outbox_dispatcher.dispatch_pending(aggregate_id=record.id)
+        detail = store.investigation_detail(record.id)
+        assert detail is not None
         return InvestigationResponse.model_validate(detail)
 
     @app.get("/api/v1/investigations/{investigation_id}", response_model=InvestigationResponse)
@@ -137,6 +143,26 @@ def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool
         if not detail:
             raise HTTPException(status_code=404, detail="Investigation not found")
         return InvestigationResponse.model_validate(detail)
+
+    @app.get("/api/v1/investigations/{investigation_id}/events")
+    async def investigation_events(
+        investigation_id: str,
+        _: UserRecord = Depends(current_user),
+        last_event_id: int = Header(default=0, alias="Last-Event-ID", ge=0),
+    ) -> StreamingResponse:
+        if not store.get_investigation(investigation_id):
+            raise HTTPException(status_code=404, detail="Investigation not found")
+
+        def stream():
+            for event in store.list_investigation_events(investigation_id, after_id=last_event_id):
+                payload = json.dumps(event.payload, ensure_ascii=False, separators=(",", ":"))
+                yield f"id: {event.id}\nevent: {event.event_type}\ndata: {payload}\n\n"
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/v1/approvals/{approval_id}/decision", response_model=InvestigationResponse)
     async def decide_approval(
@@ -158,6 +184,10 @@ def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ApprovalConflictError, InvestigationVersionConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if payload.decision == "approved":
+            outbox_dispatcher.dispatch_pending(aggregate_id=detail["id"])
+            detail = store.investigation_detail(detail["id"])
+            assert detail is not None
         return InvestigationResponse.model_validate(detail)
 
     @app.post("/api/v1/demo/reset", response_model=DemoResetResponse)

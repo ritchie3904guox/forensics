@@ -5,7 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 from pwdlib import PasswordHash
-from sqlalchemy import DateTime, Float, ForeignKey, JSON, String, UniqueConstraint, create_engine, delete, func, select
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, delete, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from app.experiment_statistics import compare_conversion_rates
@@ -138,6 +138,32 @@ class ActionExecutionRecord(ExperimentBase):
     executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class InvestigationEventRecord(ExperimentBase):
+    __tablename__ = "investigation_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_key: Mapped[str] = mapped_column(String(120), unique=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
+    event_type: Mapped[str] = mapped_column(String(48))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class OutboxEventRecord(ExperimentBase):
+    __tablename__ = "outbox_events"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    aggregate_id: Mapped[str] = mapped_column(String(80), index=True)
+    event_type: Mapped[str] = mapped_column(String(80))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(default=0)
+    last_error: Mapped[str] = mapped_column(String(1000), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class IdempotencyRecord(ExperimentBase):
     __tablename__ = "idempotency_records"
     __table_args__ = (UniqueConstraint("actor_id", "idempotency_key", "operation", name="uq_idempotent_operation"),)
@@ -168,11 +194,13 @@ class ExperimentStore:
     def reset_demo(self) -> int:
         with self.session_factory.begin() as db:
             for model in (
+                InvestigationEventRecord,
                 ActionExecutionRecord,
                 ApprovalRequestRecord,
                 InvestigationStepRecord,
                 EvidenceRecord,
                 IdempotencyRecord,
+                OutboxEventRecord,
                 InvestigationRecord,
                 AlertRecord,
                 ScenarioTruthRecord,
@@ -300,6 +328,14 @@ class ExperimentStore:
                     resource_id=investigation.id,
                 )
             )
+            db.add(
+                OutboxEventRecord(
+                    id=f"outbox_{uuid4().hex[:20]}",
+                    aggregate_id=investigation.id,
+                    event_type="investigation.requested",
+                    payload={"investigation_id": investigation.id, "alert_id": alert_id, "policy": policy},
+                )
+            )
         return investigation
 
     def get_investigation(self, investigation_id: str) -> InvestigationRecord | None:
@@ -402,3 +438,19 @@ class ExperimentStore:
                     "comment": approval.comment,
                 },
             }
+
+    def list_investigation_events(self, investigation_id: str, after_id: int = 0) -> list[InvestigationEventRecord]:
+        with self.session_factory() as db:
+            records = list(
+                db.scalars(
+                    select(InvestigationEventRecord)
+                    .where(
+                        InvestigationEventRecord.investigation_id == investigation_id,
+                        InvestigationEventRecord.id > after_id,
+                    )
+                    .order_by(InvestigationEventRecord.id)
+                )
+            )
+            for record in records:
+                db.expunge(record)
+            return records
