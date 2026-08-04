@@ -19,7 +19,7 @@ if [[ ! -f .env ]]; then
     cp .env.example .env
     chmod 600 .env
     echo "Created .env from .env.example."
-    echo "Set LLM_API_KEY and GITHUB_PERSONAL_ACCESS_TOKEN in .env for the default Plan-ReAct MCP mode."
+    echo "Replace JWT_SECRET and the default service passwords before sharing the deployment."
 fi
 
 mkdir -p models
@@ -27,7 +27,7 @@ docker compose config --quiet
 docker compose up -d --build
 docker compose ps
 
-echo "Research Copilot deployment started."
-echo "Workspace: http://127.0.0.1:${BACKEND_PORT:-8001}/"
-echo "Health:    http://127.0.0.1:${BACKEND_PORT:-8001}/healthz"
-echo "The first embedding or reranking request may download several GB of model files into ./models."
+echo "ExperimentOps Agent deployment started."
+echo "Console: http://127.0.0.1:${BACKEND_PORT:-8001}/"
+echo "Health:  http://127.0.0.1:${BACKEND_PORT:-8001}/healthz"
+echo "Metrics: http://127.0.0.1:${BACKEND_PORT:-8001}/metrics"

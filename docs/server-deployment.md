@@ -1,95 +1,188 @@
-# Server Deployment
+# ExperimentOps Agent 部署指南
 
-This repository includes the application runtime and its supporting services in
-Docker Compose. A fresh Ubuntu server only needs Git, Docker Engine, and the
-Docker Compose plugin on the host.
+本文描述 Docker Compose 演示与面试部署。它展示了 API、Worker、数据库、缓存、对象存储和向量库的生产化边界，但默认账号、默认口令、合成数据和模拟动作不应直接用于正式生产。
 
-## 1. Clone the Repository
+## 1. 服务组成
 
-```bash
-git clone https://github.com/dianayyds/research_copilot.git
-cd research_copilot
-```
+| 服务 | 作用 | 默认宿主端口 |
+| --- | --- | ---: |
+| `runtime-api` | FastAPI、控制台、SSE、Prometheus | 8001 |
+| `migrate` | 启动前执行 Alembic upgrade | 无 |
+| `worker` | Celery 调查任务消费者 | 无 |
+| `mysql` | 业务状态、Outbox、事件、记忆 | 3306 |
+| `redis` | Celery Broker 与可选事件流 | 6379 |
+| `minio` / `minio-init` | 预留调查产物对象存储 | 9000 / 9001 |
+| `qdrant` | 预留企业向量检索边界 | 6333 / 6334 |
 
-## 2. Install Docker on Ubuntu
+只有控制台/API 端口需要提供给业务用户。MySQL、Redis、MinIO 和 Qdrant 不应直接暴露到公网。
 
-The installer follows Docker's official Ubuntu apt-repository method and
-installs Docker Engine, Buildx, and the Compose plugin:
+## 2. 环境要求
+
+- Linux 服务器，推荐 Ubuntu 22.04 或更新版本
+- Git、Docker Engine、Docker Compose plugin
+- 至少 4 CPU、8 GB 内存和 20 GB 可用磁盘用于完整演示栈
+- 允许拉取 Docker 基础镜像
+
+Ubuntu 可使用仓库脚本安装 Docker：
 
 ```bash
 bash scripts/install_server_environment.sh
 ```
 
-The installation step requires root privileges through `sudo`. After the
-script adds the current account to the `docker` group, log out and back in
-before continuing.
+脚本将当前用户加入 `docker` 组后，需要退出并重新登录。非 Ubuntu 系统请使用对应平台的 Docker 官方安装方式。
 
-If Docker is already installed, the script only prints the installed versions.
-For non-Ubuntu hosts, follow the matching Docker Engine instructions at
-<https://docs.docker.com/engine/install/>.
-
-## 3. Configure Secrets
+## 3. 获取代码与配置
 
 ```bash
+git clone <repository-url> experimentops-agent
+cd experimentops-agent
 cp .env.example .env
 chmod 600 .env
 ```
 
-Edit `.env` and set at least:
+至少修改以下配置：
 
 ```dotenv
-LLM_API_KEY=your_deepseek_api_key
-GITHUB_PERSONAL_ACCESS_TOKEN=your_github_token
+JWT_SECRET=<at-least-32-random-characters>
+MYSQL_ROOT_PASSWORD=<strong-root-password>
+MYSQL_PASSWORD=<strong-application-password>
+DATABASE_URL=mysql+pymysql://experimentops:<url-encoded-password>@mysql:3306/experiment_ops
+MINIO_ROOT_USER=<non-default-user>
+MINIO_ROOT_PASSWORD=<strong-minio-password>
 ```
 
-Change the default MySQL and MinIO passwords before exposing the deployment to
-other machines. `.env` is ignored by Git and must never be committed.
+数据库密码若包含 `@`、`:`、`/` 等字符，`DATABASE_URL` 中必须进行 URL 编码。`.env` 已被 Git 忽略，禁止提交真实密钥。
 
-## 4. Build and Start
+默认 `AGENT_POLICY=heuristic`，不需要 DeepSeek Key。只有主动启用 LLM 模式时才设置：
+
+```dotenv
+AGENT_POLICY=llm
+LLM_API_KEY=<deepseek-key>
+LLM_API_BASE=https://api.deepseek.com
+LLM_MODEL=deepseek-chat
+```
+
+IQL 模式需要把 checkpoint 安全地放在宿主机并增加只读卷挂载，再设置容器内的 `IQL_CHECKPOINT`。生成的 `.pt` 文件不应提交到 Git。
+
+## 4. 配置校验与启动
+
+直接使用 Compose：
+
+```bash
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+```
+
+也可以使用辅助脚本：
 
 ```bash
 bash scripts/deploy_server.sh
 ```
 
-The script validates the Compose configuration, builds the FastAPI image, and
-starts MySQL, Redis, MinIO, Qdrant, and the runtime API.
-
-Check the deployment:
+启动顺序为：MySQL 健康 → `migrate` 执行成功 → API/Worker 启动。查看迁移与服务日志：
 
 ```bash
-docker compose ps
-docker compose logs -f runtime-api
-curl http://127.0.0.1:8001/healthz
+docker compose logs migrate
+docker compose logs --tail=200 runtime-api
+docker compose logs --tail=200 worker
 ```
 
-The browser workspace is available at `http://SERVER_IP:8001/`. Ensure the
-server firewall or cloud security group only exposes the ports that are
-actually required.
+## 5. 健康与烟雾检查
 
-## 5. Model Storage and Hardware
+```bash
+curl -fsS http://127.0.0.1:8001/healthz
+curl -fsS http://127.0.0.1:8001/metrics | head
+```
 
-The local BGE-M3 embedding model and BGE reranker are downloaded on first use
-and stored under `./models`, which is mounted into the runtime container.
-Reserve several GB of disk space. The default Compose environment uses CPU;
-GPU deployment requires an NVIDIA container runtime and corresponding device
-configuration.
+`/healthz` 返回 `status=ok`、服务名和版本。随后访问 `http://SERVER_IP:8001/`，使用 Demo 账号登录并完成一次调查。
 
-Persistent application data lives in named Docker volumes:
+若服务器有防火墙或云安全组，仅向可信网段开放反向代理的 80/443。推荐由 Nginx、Caddy 或云负载均衡终止 TLS，再反向代理至 8001。
+
+SSE 反向代理需要关闭响应缓冲并提高读取超时。例如 Nginx location 至少配置：
+
+```nginx
+proxy_http_version 1.1;
+proxy_buffering off;
+proxy_read_timeout 300s;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+## 6. 数据与持久化
+
+Compose 使用以下 named volumes：
 
 - `mysql_data`
 - `redis_data`
 - `minio_data`
 - `qdrant_data`
 
-Do not run `docker compose down -v` unless you intend to delete that data.
+模型目录 `./models` 以宿主机目录挂载。默认确定性检索不会下载 BGE；只有显式使用 BGE 适配器时才需要准备模型文件与更多磁盘。
 
-## 6. Update the Server Checkout
-
-Commit server-side code changes before updating, then run:
+不要执行 `docker compose down -v`，除非明确希望删除全部持久化数据。普通停止使用：
 
 ```bash
-git pull --ff-only
-bash scripts/deploy_server.sh
+docker compose down
 ```
 
-The rebuild preserves named volumes and the downloaded model directory.
+## 7. Demo 与非 Demo 模式
+
+应用在空数据库中写入确定性合成数据。`DEMO_MODE=true` 还允许本地自动建表，并开放审批人重置接口，适合面试演示。
+
+`DEMO_MODE=false` 会关闭重置接口，应用不会自动建表，因此必须保证 `migrate` 成功。当前产品仍以合成 Gateway 为主；关闭 Demo 并不等同于已经接入真实企业数据。
+
+## 8. 更新与回滚
+
+更新前记录当前 commit 并确认工作区干净：
+
+```bash
+git status --short
+git rev-parse HEAD
+git pull --ff-only
+docker compose up -d --build
+```
+
+Alembic 会在新 API 启动前升级数据库。升级后检查：
+
+```bash
+docker compose ps
+docker compose logs migrate
+curl -fsS http://127.0.0.1:8001/healthz
+```
+
+如需回滚应用，切换到已验证 commit 后重新构建。数据库 downgrade 可能丢失数据，不应在未备份和未审查迁移脚本时自动执行。
+
+## 9. 备份建议
+
+正式共享演示前至少备份 MySQL：
+
+```bash
+docker compose exec -T mysql sh -c \
+  'exec mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" experiment_ops' > experiment_ops.sql
+```
+
+恢复操作会覆盖数据库，应在隔离环境验证后执行。MinIO/Qdrant 若开始存放真实产物，也需要分别配置桶复制、快照和保留策略。
+
+## 10. 可观测性
+
+采集 `/metrics` 并重点关注：
+
+- HTTP 请求量、状态码和耗时
+- 调查创建数量
+- 策略降级数量与请求策略
+- 审批批准/拒绝数量
+
+应用日志为结构化 JSON，可按 `trace_id` 关联 API、调查事件和错误响应。日志不记录 Authorization Header，但生产环境仍需设置集中日志访问控制与保留期限。
+
+## 11. 正式生产前必须补齐
+
+- 使用 Secret Manager，不把密钥长期放在普通 `.env`
+- 外部 IdP/SSO、账号生命周期与细粒度组织权限
+- TLS、WAF、限流、审计日志归档和告警
+- MySQL 高可用、自动备份、恢复演练与 Redis 持久化策略
+- ClickHouse/数据仓库和真实实验平台 Gateway
+- 数据脱敏、租户隔离、保留与删除策略
+- Runbook 审核、变更流程和线上动作适配器的双重保护
+
+默认 Compose 是可复现工程演示，不是经过安全认证的生产发行版。
