@@ -103,3 +103,16 @@ class ApprovalDecisionRequest(BaseModel):
 class DemoResetResponse(BaseModel):
     status: Literal["reset"] = "reset"
     experiments: int
+
+
+class EvaluationResponse(BaseModel):
+    id: str
+    policy_version: str
+    split: str
+    episodes: int
+    synthetic_data: bool
+    training: dict[str, Any]
+    metrics: dict[str, dict[str, Any]]
+    superiority_claim: str
+    artifact_uri: str
+    created_at: datetime

@@ -95,6 +95,12 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .reject-button { border-color: #b69362; background: transparent; color: var(--ink); }
 .status-block { padding: 16px; border: 1px solid var(--line); background: white; }
 .status-block strong { color: var(--green); }
+.evaluation-panel { padding: 18px 22px; border-top: 1px solid var(--line); }
+.evaluation-list { display: grid; gap: 7px; }
+.evaluation-row { display: grid; grid-template-columns: 1fr auto auto; gap: 9px; font: 11px "Cascadia Mono", monospace; }
+.evaluation-row span:nth-child(2) { color: var(--green); }
+.evaluation-row span:last-child { color: var(--muted); }
+.evaluation-claim { margin: 10px 0 0; color: var(--muted); font-size: 10px; line-height: 1.45; }
 .audit-note { margin-top: auto; padding: 20px 22px; display: flex; gap: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 1.5; }
 .audit-note p { margin: 0; }
 .pulse-dot { flex: 0 0 auto; width: 8px; height: 8px; margin-top: 4px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 5px rgba(54,122,91,.12); }

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -197,6 +199,21 @@ class MemoryConflictRecord(ExperimentBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class EvaluationRunRecord(ExperimentBase):
+    __tablename__ = "evaluation_runs"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    policy_version: Mapped[str] = mapped_column(String(120))
+    data_split: Mapped[str] = mapped_column(String(24))
+    episodes: Mapped[int] = mapped_column()
+    synthetic_data: Mapped[bool] = mapped_column(default=True)
+    training: Mapped[dict[str, Any]] = mapped_column(JSON)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON)
+    superiority_claim: Mapped[str] = mapped_column(String(500))
+    artifact_uri: Mapped[str] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class IdempotencyRecord(ExperimentBase):
     __tablename__ = "idempotency_records"
     __table_args__ = (UniqueConstraint("actor_id", "idempotency_key", "operation", name="uq_idempotent_operation"),)
@@ -227,6 +244,7 @@ class ExperimentStore:
     def reset_demo(self) -> int:
         with self.session_factory.begin() as db:
             for model in (
+                EvaluationRunRecord,
                 MemoryConflictRecord,
                 IncidentMemoryRecord,
                 InvestigationEventRecord,
@@ -280,6 +298,22 @@ class ExperimentStore:
                         severity="low" if scenario.hidden_root_cause == "normal_fluctuation" else "high",
                     )
                 )
+            baseline_path = Path(__file__).with_name("evaluation_baseline.json")
+            if baseline_path.exists():
+                baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+                db.add(
+                    EvaluationRunRecord(
+                        id="evaluation_iql_seed_42_v1",
+                        policy_version=baseline["policy_version"],
+                        data_split=baseline["split"],
+                        episodes=baseline["episodes"],
+                        synthetic_data=baseline["synthetic_data"],
+                        training=baseline["training"],
+                        metrics=baseline["metrics"],
+                        superiority_claim=baseline["superiority_claim"],
+                        artifact_uri=baseline["artifact_uri"],
+                    )
+                )
         return 6
 
     def authenticate(self, email: str, password: str) -> UserRecord | None:
@@ -330,6 +364,25 @@ class ExperimentStore:
             for record in records:
                 db.expunge(record)
             return records
+
+    def list_evaluations(self) -> list[dict[str, Any]]:
+        with self.session_factory() as db:
+            records = list(db.scalars(select(EvaluationRunRecord).order_by(EvaluationRunRecord.created_at.desc())))
+            return [
+                {
+                    "id": record.id,
+                    "policy_version": record.policy_version,
+                    "split": record.data_split,
+                    "episodes": record.episodes,
+                    "synthetic_data": record.synthetic_data,
+                    "training": record.training,
+                    "metrics": record.metrics,
+                    "superiority_claim": record.superiority_claim,
+                    "artifact_uri": record.artifact_uri,
+                    "created_at": record.created_at,
+                }
+                for record in records
+            ]
 
     def create_investigation(self, alert_id: str, actor_id: str, idempotency_key: str, policy: str) -> InvestigationRecord:
         operation = f"investigate:{alert_id}"

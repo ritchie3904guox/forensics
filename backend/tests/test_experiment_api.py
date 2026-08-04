@@ -234,3 +234,20 @@ async def test_configured_policy_degradation_is_persisted_and_traced(tmp_path: P
     assert response.json()["policy_used"] == "heuristic"
     assert response.json()["degraded"] is True
     assert "policy.degraded" in events.text
+
+
+async def test_evaluation_api_returns_raw_baselines_and_confidence_intervals(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            operator = await login(client, "operator@demo.local")
+            response = await client.get("/api/v1/evaluations", headers=bearer(operator))
+
+    assert response.status_code == 200
+    evaluation = response.json()[0]
+    assert evaluation["synthetic_data"] is True
+    assert evaluation["split"] == "test"
+    assert evaluation["episodes"] == 100
+    assert set(evaluation["metrics"]) == {"random", "checklist", "heuristic", "iql"}
+    assert all("success_rate_ci_low" in item for item in evaluation["metrics"].values())
+    assert "superiority_claim" in evaluation

@@ -16,6 +16,7 @@ from app.experiment_schemas import (
     AlertResponse,
     ApprovalDecisionRequest,
     DemoResetResponse,
+    EvaluationResponse,
     ExperimentResponse,
     InvestigationResponse,
     LoginRequest,
@@ -142,6 +143,10 @@ def create_experiment_app(
     @app.get("/api/v1/alerts", response_model=list[AlertResponse])
     async def alerts(_: UserRecord = Depends(current_user)) -> list[AlertResponse]:
         return [AlertResponse.model_validate(item, from_attributes=True) for item in store.list_alerts()]
+
+    @app.get("/api/v1/evaluations", response_model=list[EvaluationResponse])
+    async def evaluations(_: UserRecord = Depends(current_user)) -> list[EvaluationResponse]:
+        return [EvaluationResponse.model_validate(item) for item in store.list_evaluations()]
 
     @app.post(
         "/api/v1/alerts/{alert_id}/investigations",

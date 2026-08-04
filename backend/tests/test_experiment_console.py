@@ -33,10 +33,12 @@ async def test_console_root_exposes_real_experiment_workflow(tmp_path: Path) -> 
     assert 'id="experiment-list"' in response.text
     assert 'id="investigation-trace"' in response.text
     assert 'id="approval-panel"' in response.text
+    assert 'id="evaluation-list"' in response.text
     assert script.status_code == 200
     assert "/api/v1/alerts" in script.text
     assert "/investigations" in script.text
     assert "/decision" in script.text
+    assert "/api/v1/evaluations" in script.text
 
 
 async def test_removed_research_copilot_routes_are_not_exposed(tmp_path: Path) -> None:

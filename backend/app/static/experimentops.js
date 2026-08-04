@@ -1,4 +1,4 @@
-const state = { token: "", role: "", experiments: [], alerts: [], selected: null };
+const state = { token: "", role: "", experiments: [], alerts: [], evaluations: [], selected: null };
 const $ = (id) => document.getElementById(id);
 
 function escapeHtml(value) {
@@ -52,11 +52,25 @@ async function login(role, password) {
 }
 
 async function loadOverview() {
-  [state.experiments, state.alerts] = await Promise.all([
+  [state.experiments, state.alerts, state.evaluations] = await Promise.all([
     api("/api/v1/experiments"),
     api("/api/v1/alerts"),
+    api("/api/v1/evaluations"),
   ]);
   renderExperiments();
+  renderEvaluation();
+}
+
+function renderEvaluation() {
+  const panel = $("evaluation-list");
+  const evaluation = state.evaluations[0];
+  if (!evaluation) {
+    panel.innerHTML = '<p class="muted">暂无评测结果。</p>';
+    return;
+  }
+  const rows = Object.entries(evaluation.metrics).map(([name, metric]) => `
+    <div class="evaluation-row"><span>${escapeHtml(name)}</span><span>${percent(metric.success_rate)}</span><span>${metric.average_cost.toFixed(2)} cost</span></div>`).join("");
+  panel.innerHTML = `${rows}<p class="evaluation-claim">${escapeHtml(evaluation.superiority_claim)}</p>`;
 }
 
 function renderExperiments() {

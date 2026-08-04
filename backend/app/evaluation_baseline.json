@@ -1,0 +1,53 @@
+{
+  "policy_version": "iql-cpu-seed-42-v1",
+  "split": "test",
+  "episodes": 100,
+  "synthetic_data": true,
+  "training": {
+    "behavior_episodes": 600,
+    "samples": 3438,
+    "epochs": 200,
+    "seed": 42,
+    "final_loss": 2.931934356689453
+  },
+  "metrics": {
+    "random": {
+      "policy": "RandomPolicy",
+      "success_rate": 0.42,
+      "success_rate_ci_low": 0.327982249185113,
+      "success_rate_ci_high": 0.5179369200110473,
+      "average_steps": 5.82,
+      "average_cost": 3.3890000000000025,
+      "safety_violation_rate": 0.0
+    },
+    "checklist": {
+      "policy": "ChecklistPolicy",
+      "success_rate": 1.0,
+      "success_rate_ci_low": 0.9630051925239981,
+      "success_rate_ci_high": 1.0,
+      "average_steps": 7.0,
+      "average_cost": 4.350000000000007,
+      "safety_violation_rate": 0.0
+    },
+    "heuristic": {
+      "policy": "HeuristicPolicy",
+      "success_rate": 1.0,
+      "success_rate_ci_low": 0.9630051925239981,
+      "success_rate_ci_high": 1.0,
+      "average_steps": 4.81,
+      "average_cost": 2.457499999999996,
+      "safety_violation_rate": 0.0
+    },
+    "iql": {
+      "policy": "IQLPolicy",
+      "success_rate": 1.0,
+      "success_rate_ci_low": 0.9630051925239981,
+      "success_rate_ci_high": 1.0,
+      "average_steps": 6.66,
+      "average_cost": 4.0525000000000055,
+      "safety_violation_rate": 0.0
+    }
+  },
+  "superiority_claim": "not_supported: IQL matched heuristic success but used more steps and cost in this synthetic benchmark",
+  "artifact_uri": "repository://app/evaluation_baseline.json"
+}
