@@ -47,8 +47,12 @@
 ### Task 5: Investigation Agent and Memory
 
 - [ ] Write failing end-to-end tests for all six scenarios and unapproved-action blocking.
+- [ ] Implement the five-phase investigation state machine; execute and checkpoint one action per step.
+- [ ] Implement a typed, budgeted context envelope with immutable raw evidence and compact prompt summaries.
+- [ ] Implement phase-scoped progressive tool disclosure so each decision receives only the minimum tool set.
 - [ ] Implement heuristic/LLM/IQL policy interface, bounded loop, evidence ledger, safety gate, and deterministic fallback.
-- [ ] Adapt layered memory to investigation, incident, and operational-fact semantics.
+- [ ] Adapt layered memory to investigation, incident, and operational-fact semantics; persist only confirmed conclusions.
+- [ ] Retrieve incident memory with metadata filters, BM25/jieba + BGE/Qdrant, RRF fusion, and reranking.
 - [ ] Run agent tests and commit with `Add bounded investigation agent`.
 
 ### Task 6: Reliable Async Execution and Event Replay
@@ -81,4 +85,3 @@
 ## Version-Control Workflow
 
 Each task is an independently reviewable commit. Before every commit: run the task-specific tests, run the relevant regression subset, inspect `git diff --check`, and review `git status --short`. Do not commit generated databases, model weights, access tokens, `.env`, or RL output artifacts. Use imperative commit subjects and keep unrelated changes out of the commit.
-

@@ -51,6 +51,22 @@ The no-key default is a deterministic heuristic policy. DeepSeek is optional. A 
 - Episodic memory is a resolved incident with its diagnosis, action, and recovery outcome.
 - Semantic memory contains stable metric definitions, recurring failure patterns, and verified operational facts.
 
+Long-term memory accepts only facts confirmed by an analyst or by a successful recovery check. Unverified hypotheses remain investigation-scoped working memory and expire with the investigation. Incident retrieval applies experiment/metric/scenario metadata filters, then combines jieba/BM25 lexical ranking with BGE/Qdrant dense ranking, Reciprocal Rank Fusion, and reranking.
+
+## Context and Progressive Tool Management
+
+The agent builds a typed context envelope instead of concatenating all records into one prompt. Separate budgets cover the alert and experiment state, active hypotheses, compact evidence summaries, retrieved incident memory, and tool history. Raw observations remain in the immutable evidence ledger and enter the model context only as bounded summaries. When a budget is exceeded, old tool steps are compacted while evidence IDs and confidence changes remain available for audit.
+
+Investigation phases are `triage`, `data_quality`, `segmentation`, `correlation`, and `resolution`. Each phase exposes the smallest useful tool set:
+
+- Triage: experiment summary and funnel metrics.
+- Data quality: sample-ratio and telemetry checks.
+- Segmentation: one approved dimension-slice tool.
+- Correlation: releases, business events, feedback, and retrieved runbooks.
+- Resolution: work-item creation, approval request, recovery verification, and finalization.
+
+The orchestrator executes one action per step and publishes a checkpoint before choosing the next action. Side-effect tools never appear in a read-only diagnostic phase.
+
 ## Security and Reliability
 
 JWT roles are `operator`, `analyst`, and `approver`. Writes accept an idempotency key. Investigation records use optimistic versions. Agent and human actions are auditable. Demo reset is disabled unless `DEMO_MODE=true` and the caller is an approver. Model or tool failures degrade to a traceable deterministic path.
@@ -65,4 +81,3 @@ The new API provides authentication, experiment and alert reads, investigation c
 - Synthetic data must never be described as enterprise production data.
 - Risky actions must have zero unapproved executions.
 - RL improvement claims require measured evidence; otherwise the report presents neutral results.
-
