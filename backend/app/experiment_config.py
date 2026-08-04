@@ -21,7 +21,10 @@ class ExperimentOpsSettings(BaseModel):
         default=os.getenv("JWT_SECRET", "local-demo-secret-change-before-production-2026"),
         min_length=32,
     )
-    demo_mode: bool = env_bool("DEMO_MODE", True)
+    demo_mode: bool = Field(default_factory=lambda: env_bool("DEMO_MODE", True))
+    synthetic_seed_on_start: bool = Field(
+        default_factory=lambda: env_bool("SYNTHETIC_SEED_ON_START", env_bool("DEMO_MODE", True))
+    )
     agent_policy: str = os.getenv("AGENT_POLICY", "heuristic")
     iql_checkpoint: Path = Path(os.getenv("IQL_CHECKPOINT", "artifacts/iql/policy.pt"))
     redis_url: str = os.getenv("REDIS_URL", "redis://redis:6379/0")

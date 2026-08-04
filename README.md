@@ -163,12 +163,14 @@ cd backend
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8001
 ```
 
-With `DEMO_MODE=true`, the local SQLite default creates and seeds the deterministic demo schema. A non-demo deployment should use Alembic explicitly:
+`DEMO_MODE` controls local schema creation and access to the destructive reset endpoint. `SYNTHETIC_SEED_ON_START` independently controls non-destructive initialization of the deterministic synthetic accounts and scenarios. It defaults to the value of `DEMO_MODE`; a non-demo deployment must opt in explicitly and should use Alembic:
 
 ```bash
 cd backend
 alembic -c alembic.ini upgrade head
 ```
+
+The single-VM interview deployment deliberately uses `DEMO_MODE=false` with `SYNTHETIC_SEED_ON_START=true`: migrations own the schema, reset remains disabled, and the synthetic dataset is inserted only when the experiment table is empty. Repeated starts do not overwrite existing investigations or users.
 
 ## Five-minute demo
 

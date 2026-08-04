@@ -64,6 +64,7 @@ def create_experiment_app(
     llm_model: str = "deepseek-chat",
     redis_url: str = "",
     auto_create_schema: bool | None = None,
+    synthetic_seed_on_start: bool | None = None,
     readiness_probe: ReadinessProbeLike | None = None,
 ) -> FastAPI:
     if agent_policy not in {"heuristic", "iql", "llm"}:
@@ -83,12 +84,14 @@ def create_experiment_app(
         require_queue=not demo_mode,
     )
     bearer = HTTPBearer(auto_error=False)
+    should_seed_synthetic_data = demo_mode if synthetic_seed_on_start is None else synthetic_seed_on_start
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if demo_mode if auto_create_schema is None else auto_create_schema:
             store.init_schema()
-        store.seed_if_empty()
+        if should_seed_synthetic_data:
+            store.seed_synthetic_if_empty()
         app.state.store = store
         yield
 
@@ -101,6 +104,7 @@ def create_experiment_app(
     app.state.store = store
     app.state.jwt_secret = jwt_secret
     app.state.demo_mode = demo_mode
+    app.state.synthetic_seed_on_start = should_seed_synthetic_data
     app.state.outbox_dispatcher = outbox_dispatcher
     app.state.agent_policy = agent_policy
     app.state.readiness_probe = resolved_readiness_probe

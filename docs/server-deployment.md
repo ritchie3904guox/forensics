@@ -131,9 +131,9 @@ docker compose down
 
 ## 7. Demo 与非 Demo 模式
 
-应用在空数据库中写入确定性合成数据。`DEMO_MODE=true` 还允许本地自动建表，并开放审批人重置接口，适合面试演示。
+`DEMO_MODE=true` 允许本地自动建表，并开放审批人破坏性重置接口。`SYNTHETIC_SEED_ON_START=true` 则只负责在实验表为空时，以非破坏方式写入确定性合成账号和场景；它不会在重复启动时清空已有调查、记忆或用户。
 
-`DEMO_MODE=false` 会关闭重置接口，应用不会自动建表，因此必须保证 `migrate` 成功。当前产品仍以合成 Gateway 为主；关闭 Demo 并不等同于已经接入真实企业数据。
+`SYNTHETIC_SEED_ON_START` 未显式配置时默认跟随 `DEMO_MODE`。生产化演练可以使用 `DEMO_MODE=false`、`SYNTHETIC_SEED_ON_START=true`：重置接口关闭，数据库结构仍必须由成功的 `migrate` 创建，但面试所需 synthetic 数据可显式初始化。关闭 Demo 并不等同于已经接入真实企业数据。
 
 ## 8. 更新与回滚
 

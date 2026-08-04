@@ -16,7 +16,8 @@
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DEMO_MODE` | `true` | 允许本地自动建表并开放审批人 reset；空库合成数据由 seed 流程写入 |
+| `DEMO_MODE` | `true` | 允许本地自动建表并开放审批人破坏性 reset |
+| `SYNTHETIC_SEED_ON_START` | 跟随 `DEMO_MODE` | 实验表为空时非破坏式写入 synthetic 账号与场景 |
 | `AGENT_POLICY` | `heuristic` | `heuristic`、`llm` 或 `iql` |
 | `JWT_SECRET` | 本地演示值 | 至少 32 字符，部署必须替换 |
 | `DATABASE_URL` | 本地 SQLite | Compose 覆盖为 MySQL URL |

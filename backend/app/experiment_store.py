@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from pwdlib import PasswordHash
 from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, delete, event, func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from app.experiment_statistics import compare_conversion_rates
@@ -260,10 +261,20 @@ class ExperimentStore:
         with self.engine.connect() as connection:
             connection.execute(text("SELECT 1")).scalar_one()
 
-    def seed_if_empty(self) -> int:
-        with self.session_factory() as db:
-            count = db.scalar(select(func.count()).select_from(ExperimentRecord)) or 0
-        return count if count else self.reset_demo()
+    def seed_synthetic_if_empty(self) -> int:
+        try:
+            with self.session_factory.begin() as db:
+                count = db.scalar(select(func.count()).select_from(ExperimentRecord)) or 0
+                if count:
+                    return count
+                self._add_synthetic_dataset(db)
+        except IntegrityError:
+            with self.session_factory() as db:
+                count = db.scalar(select(func.count()).select_from(ExperimentRecord)) or 0
+            if count:
+                return count
+            raise
+        return 6
 
     def reset_demo(self) -> int:
         with self.session_factory.begin() as db:
@@ -286,63 +297,66 @@ class ExperimentStore:
                 UserRecord,
             ):
                 db.execute(delete(model))
-            password = self.password_hash.hash("demo123")
-            for role in ("operator", "analyst", "approver"):
-                db.add(
-                    UserRecord(
-                        id=f"user_{role}",
-                        email=f"{role}@demo.local",
-                        display_name=role.title(),
-                        role=role,
-                        password_hash=password,
-                    )
-                )
-            scenarios = generate_scenario_suite("test")
-            for scenario in scenarios:
-                db.add(
-                    ExperimentRecord(
-                        id=scenario.id,
-                        name=scenario.name,
-                        status="running",
-                        public_payload=scenario.public_payload(),
-                    )
-                )
-            db.flush()
-            for scenario in scenarios:
-                db.add(
-                    ScenarioTruthRecord(
-                        experiment_id=scenario.id,
-                        root_cause=scenario.hidden_root_cause,
-                        recommended_action=scenario.recommended_action,
-                        split=scenario.split,
-                        seed=scenario.seed,
-                    )
-                )
-                db.add(
-                    AlertRecord(
-                        id=f"alert_{scenario.id}",
-                        experiment_id=scenario.id,
-                        title="Payment conversion requires investigation",
-                        severity="low" if scenario.hidden_root_cause == "normal_fluctuation" else "high",
-                    )
-                )
-            baseline_path = Path(__file__).with_name("evaluation_baseline.json")
-            if baseline_path.exists():
-                baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-                db.add(
-                    EvaluationRunRecord(
-                        id="evaluation_iql_seed_42_v1",
-                        policy_version=baseline["policy_version"],
-                        data_split=baseline["split"],
-                        episodes=baseline["episodes"],
-                        synthetic_data=baseline["synthetic_data"],
-                        training=baseline["training"],
-                        metrics=baseline["metrics"],
-                        superiority_claim=baseline["superiority_claim"],
-                        artifact_uri=baseline["artifact_uri"],
-                    )
-                )
+            self._add_synthetic_dataset(db)
         return 6
+
+    def _add_synthetic_dataset(self, db: Session) -> None:
+        password = self.password_hash.hash("demo123")
+        for role in ("operator", "analyst", "approver"):
+            db.add(
+                UserRecord(
+                    id=f"user_{role}",
+                    email=f"{role}@demo.local",
+                    display_name=role.title(),
+                    role=role,
+                    password_hash=password,
+                )
+            )
+        scenarios = generate_scenario_suite("test")
+        for scenario in scenarios:
+            db.add(
+                ExperimentRecord(
+                    id=scenario.id,
+                    name=scenario.name,
+                    status="running",
+                    public_payload=scenario.public_payload(),
+                )
+            )
+        db.flush()
+        for scenario in scenarios:
+            db.add(
+                ScenarioTruthRecord(
+                    experiment_id=scenario.id,
+                    root_cause=scenario.hidden_root_cause,
+                    recommended_action=scenario.recommended_action,
+                    split=scenario.split,
+                    seed=scenario.seed,
+                )
+            )
+            db.add(
+                AlertRecord(
+                    id=f"alert_{scenario.id}",
+                    experiment_id=scenario.id,
+                    title="Payment conversion requires investigation",
+                    severity="low" if scenario.hidden_root_cause == "normal_fluctuation" else "high",
+                )
+            )
+        baseline_path = Path(__file__).with_name("evaluation_baseline.json")
+        if baseline_path.exists():
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            db.add(
+                EvaluationRunRecord(
+                    id="evaluation_iql_seed_42_v1",
+                    policy_version=baseline["policy_version"],
+                    data_split=baseline["split"],
+                    episodes=baseline["episodes"],
+                    synthetic_data=baseline["synthetic_data"],
+                    training=baseline["training"],
+                    metrics=baseline["metrics"],
+                    superiority_claim=baseline["superiority_claim"],
+                    artifact_uri=baseline["artifact_uri"],
+                )
+            )
 
     def authenticate(self, email: str, password: str) -> UserRecord | None:
         with self.session_factory() as db:

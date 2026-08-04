@@ -8,6 +8,7 @@ services:
     environment: &experimentops-environment
       ENVIRONMENT: ${ENVIRONMENT:-local}
       DEMO_MODE: ${DEMO_MODE:-true}
+      SYNTHETIC_SEED_ON_START: ${SYNTHETIC_SEED_ON_START:-true}
       AGENT_POLICY: ${AGENT_POLICY:-heuristic}
       JWT_SECRET: ${JWT_SECRET:-local-demo-secret-change-before-production-2026}
       DATABASE_URL: ${DATABASE_URL:-mysql+pymysql://experimentops:experimentops@mysql:3306/experiment_ops}

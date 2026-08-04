@@ -333,7 +333,7 @@ SYNTHETIC_SEED_ON_START=true
 AGENT_POLICY=heuristic
 ```
 
-`DEMO_MODE=false` 会关闭演示重置接口；`SYNTHETIC_SEED_ON_START=true` 仍初始化明确标注为 synthetic 的演示账号和场景。首版部署使用 `heuristic`，不依赖外部 LLM Key。最后检查文件权限和占位符：
+`DEMO_MODE=false` 会关闭演示重置接口并禁止应用自动建表；结构只由 Alembic migration 管理。`SYNTHETIC_SEED_ON_START=true` 会在实验表为空时，以非破坏方式初始化明确标注为 synthetic 的演示账号和场景；重复启动不会删除或覆盖已有调查、记忆和用户。首版部署使用 `heuristic`，不依赖外部 LLM Key。最后检查文件权限和占位符：
 
 ```bash
 stat -c '%a %n' .env

@@ -163,12 +163,14 @@ cd backend
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8001
 ```
 
-`DEMO_MODE=true` 时，本地默认 SQLite 会自动建表并写入确定性演示数据。非 Demo 部署应显式执行 Alembic：
+`DEMO_MODE` 控制本地自动建表和破坏性重置接口；`SYNTHETIC_SEED_ON_START` 独立控制是否以非破坏方式初始化确定性的合成账号和场景。后者默认跟随 `DEMO_MODE`；非 Demo 部署必须显式选择，并使用 Alembic：
 
 ```bash
 cd backend
 alembic -c alembic.ini upgrade head
 ```
+
+单 VM 面试部署有意使用 `DEMO_MODE=false` 与 `SYNTHETIC_SEED_ON_START=true`：数据库结构由 migration 管理，重置接口保持关闭，只在实验表为空时写入 synthetic 数据；重复启动不会覆盖已有调查或用户。
 
 ## 五分钟面试演示
 
