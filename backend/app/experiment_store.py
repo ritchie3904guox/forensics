@@ -76,8 +76,66 @@ class InvestigationRecord(ExperimentBase):
     root_cause: Mapped[str] = mapped_column(String(100), default="")
     confidence: Mapped[float] = mapped_column(Float, default=0.0)
     summary: Mapped[str] = mapped_column(String(1000), default="")
+    proposed_action: Mapped[str] = mapped_column(String(80), default="")
+    action_executed: Mapped[bool] = mapped_column(default=False)
+    recovery_verified: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class EvidenceRecord(ExperimentBase):
+    __tablename__ = "investigation_evidence"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
+    evidence_type: Mapped[str] = mapped_column(String(40))
+    summary: Mapped[str] = mapped_column(String(1000))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class InvestigationStepRecord(ExperimentBase):
+    __tablename__ = "investigation_steps"
+    __table_args__ = (UniqueConstraint("investigation_id", "sequence", name="uq_investigation_step_sequence"),)
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
+    sequence: Mapped[int] = mapped_column()
+    phase: Mapped[str] = mapped_column(String(32))
+    action: Mapped[str] = mapped_column(String(80))
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON)
+    observation: Mapped[str] = mapped_column(String(1000))
+    evidence_id: Mapped[str] = mapped_column(ForeignKey("investigation_evidence.id"))
+    cost: Mapped[float] = mapped_column(Float)
+    budget_remaining: Mapped[float] = mapped_column(Float)
+    batch_id: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class ApprovalRequestRecord(ExperimentBase):
+    __tablename__ = "approval_requests"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), unique=True)
+    action: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    requested_by: Mapped[str] = mapped_column(ForeignKey("experiment_users.id"))
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("experiment_users.id"), nullable=True)
+    comment: Mapped[str] = mapped_column(String(1000), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class ActionExecutionRecord(ExperimentBase):
+    __tablename__ = "action_executions"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    approval_id: Mapped[str] = mapped_column(ForeignKey("approval_requests.id", ondelete="CASCADE"), unique=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
+    action: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(24), default="executed")
+    result: Mapped[dict[str, Any]] = mapped_column(JSON)
+    executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class IdempotencyRecord(ExperimentBase):
@@ -109,7 +167,18 @@ class ExperimentStore:
 
     def reset_demo(self) -> int:
         with self.session_factory.begin() as db:
-            for model in (IdempotencyRecord, InvestigationRecord, AlertRecord, ScenarioTruthRecord, ExperimentRecord, UserRecord):
+            for model in (
+                ActionExecutionRecord,
+                ApprovalRequestRecord,
+                InvestigationStepRecord,
+                EvidenceRecord,
+                IdempotencyRecord,
+                InvestigationRecord,
+                AlertRecord,
+                ScenarioTruthRecord,
+                ExperimentRecord,
+                UserRecord,
+            ):
                 db.execute(delete(model))
             password = self.password_hash.hash("demo123")
             for role in ("operator", "analyst", "approver"):
@@ -239,3 +308,97 @@ class ExperimentStore:
             if record:
                 db.expunge(record)
             return record
+
+    def scenario_identity_for_investigation(self, investigation_id: str) -> tuple[str, int, str, str]:
+        with self.session_factory() as db:
+            row = db.execute(
+                select(
+                    AlertRecord.experiment_id,
+                    ScenarioTruthRecord.seed,
+                    ScenarioTruthRecord.split,
+                    ScenarioTruthRecord.root_cause,
+                )
+                .join(InvestigationRecord, InvestigationRecord.alert_id == AlertRecord.id)
+                .join(ScenarioTruthRecord, ScenarioTruthRecord.experiment_id == AlertRecord.experiment_id)
+                .where(InvestigationRecord.id == investigation_id)
+            ).one_or_none()
+            if row is None:
+                raise LookupError("Investigation not found")
+            return row.experiment_id, row.seed, row.split, row.root_cause
+
+    def has_investigation_steps(self, investigation_id: str) -> bool:
+        with self.session_factory() as db:
+            count = db.scalar(
+                select(func.count()).select_from(InvestigationStepRecord).where(
+                    InvestigationStepRecord.investigation_id == investigation_id
+                )
+            )
+            return bool(count)
+
+    def investigation_detail(self, investigation_id: str) -> dict[str, Any] | None:
+        with self.session_factory() as db:
+            investigation = db.get(InvestigationRecord, investigation_id)
+            if investigation is None:
+                return None
+            steps = list(
+                db.scalars(
+                    select(InvestigationStepRecord)
+                    .where(InvestigationStepRecord.investigation_id == investigation_id)
+                    .order_by(InvestigationStepRecord.sequence)
+                )
+            )
+            evidence = list(
+                db.scalars(
+                    select(EvidenceRecord)
+                    .where(EvidenceRecord.investigation_id == investigation_id)
+                    .order_by(EvidenceRecord.created_at, EvidenceRecord.id)
+                )
+            )
+            approval = db.scalar(
+                select(ApprovalRequestRecord).where(ApprovalRequestRecord.investigation_id == investigation_id)
+            )
+            return {
+                "id": investigation.id,
+                "alert_id": investigation.alert_id,
+                "status": investigation.status,
+                "policy": investigation.policy,
+                "budget_remaining": investigation.budget_remaining,
+                "version": investigation.version,
+                "root_cause": investigation.root_cause,
+                "confidence": investigation.confidence,
+                "summary": investigation.summary,
+                "proposed_action": investigation.proposed_action,
+                "action_executed": investigation.action_executed,
+                "recovery_verified": investigation.recovery_verified,
+                "steps": [
+                    {
+                        "sequence": item.sequence,
+                        "phase": item.phase,
+                        "action": item.action,
+                        "arguments": item.arguments,
+                        "observation": item.observation,
+                        "evidence_id": item.evidence_id,
+                        "cost": item.cost,
+                        "budget_remaining": item.budget_remaining,
+                        "batch_id": item.batch_id,
+                    }
+                    for item in steps
+                ],
+                "evidence": [
+                    {
+                        "id": item.id,
+                        "evidence_type": item.evidence_type,
+                        "summary": item.summary,
+                        "payload": item.payload,
+                    }
+                    for item in evidence
+                ],
+                "approval": None
+                if approval is None
+                else {
+                    "id": approval.id,
+                    "action": approval.action,
+                    "status": approval.status,
+                    "comment": approval.comment,
+                },
+            }

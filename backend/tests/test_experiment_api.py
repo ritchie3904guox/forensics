@@ -4,8 +4,15 @@ from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import func, select
 
 from app.experiment_main import create_experiment_app
+from app.experiment_store import (
+    ActionExecutionRecord,
+    AlertRecord,
+    ApprovalRequestRecord,
+    ScenarioTruthRecord,
+)
 
 
 pytestmark = pytest.mark.anyio
@@ -32,6 +39,15 @@ async def login(client: httpx.AsyncClient, email: str) -> str:
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def alert_for_root_cause(app, root_cause: str) -> str:
+    with app.state.store.session_factory() as db:
+        return db.scalar(
+            select(AlertRecord.id)
+            .join(ScenarioTruthRecord, ScenarioTruthRecord.experiment_id == AlertRecord.experiment_id)
+            .where(ScenarioTruthRecord.root_cause == root_cause)
+        )
 
 
 async def test_login_and_authenticated_experiment_read(tmp_path: Path) -> None:
@@ -62,7 +78,101 @@ async def test_investigation_creation_is_idempotent_for_analyst(tmp_path: Path) 
     assert first.status_code == 202
     assert second.status_code == 202
     assert first.json()["id"] == second.json()["id"]
-    assert first.json()["status"] == "pending"
+    assert first.json()["status"] == "completed"
+    assert first.json()["steps"]
+    assert first.json()["evidence"]
+
+
+async def test_risky_diagnosis_is_persisted_and_requires_approval(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            token = await login(client, "analyst@demo.local")
+            alert_id = alert_for_root_cause(app, "android_payment_regression")
+            response = await client.post(
+                f"/api/v1/alerts/{alert_id}/investigations",
+                headers={**bearer(token), "Idempotency-Key": "android-diagnosis"},
+            )
+
+    payload = response.json()
+    assert response.status_code == 202
+    assert payload["status"] == "awaiting_approval"
+    assert payload["root_cause"] == "android_payment_regression"
+    assert payload["action_executed"] is False
+    assert payload["approval"]["action"] == "rollback_release"
+    assert payload["approval"]["status"] == "pending"
+    assert {item["evidence_type"] for item in payload["evidence"]} >= {"metric", "release"}
+    assert [item["sequence"] for item in payload["steps"]] == list(range(1, len(payload["steps"]) + 1))
+
+
+async def test_only_approver_can_execute_action_and_retries_are_idempotent(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            analyst = await login(client, "analyst@demo.local")
+            alert_id = alert_for_root_cause(app, "android_payment_regression")
+            started = await client.post(
+                f"/api/v1/alerts/{alert_id}/investigations",
+                headers={**bearer(analyst), "Idempotency-Key": "approval-flow"},
+            )
+            approval_id = started.json()["approval"]["id"]
+            payload = {
+                "decision": "approved",
+                "comment": "Rollback in synthetic gateway",
+                "expected_version": started.json()["version"],
+            }
+            forbidden = await client.post(
+                f"/api/v1/approvals/{approval_id}/decision",
+                json=payload,
+                headers={**bearer(analyst), "Idempotency-Key": "approve-once"},
+            )
+            approver = await login(client, "approver@demo.local")
+            headers = {**bearer(approver), "Idempotency-Key": "approve-once"}
+            first = await client.post(f"/api/v1/approvals/{approval_id}/decision", json=payload, headers=headers)
+            second = await client.post(f"/api/v1/approvals/{approval_id}/decision", json=payload, headers=headers)
+            detail = await client.get(
+                f"/api/v1/investigations/{started.json()['id']}",
+                headers=bearer(approver),
+            )
+
+        with app.state.store.session_factory() as db:
+            execution_count = db.scalar(select(func.count()).select_from(ActionExecutionRecord))
+            approval = db.get(ApprovalRequestRecord, approval_id)
+
+    assert forbidden.status_code == 403
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["id"] == second.json()["id"]
+    assert detail.json()["status"] == "completed"
+    assert detail.json()["action_executed"] is True
+    assert detail.json()["approval"]["status"] == "executed"
+    assert detail.json()["recovery_verified"] is True
+    assert execution_count == 1
+    assert approval.status == "executed"
+
+
+async def test_approval_rejects_stale_investigation_version_without_execution(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            analyst = await login(client, "analyst@demo.local")
+            alert_id = alert_for_root_cause(app, "inventory_depletion")
+            started = await client.post(
+                f"/api/v1/alerts/{alert_id}/investigations",
+                headers={**bearer(analyst), "Idempotency-Key": "stale-version-flow"},
+            )
+            approver = await login(client, "approver@demo.local")
+            response = await client.post(
+                f"/api/v1/approvals/{started.json()['approval']['id']}/decision",
+                json={"decision": "approved", "expected_version": started.json()["version"] - 1},
+                headers={**bearer(approver), "Idempotency-Key": "stale-version-decision"},
+            )
+
+        with app.state.store.session_factory() as db:
+            execution_count = db.scalar(select(func.count()).select_from(ActionExecutionRecord))
+
+    assert response.status_code == 409
+    assert execution_count == 0
 
 
 async def test_operator_cannot_start_investigation(tmp_path: Path) -> None:

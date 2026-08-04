@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
+import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -10,6 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.experiment_auth import create_access_token, decode_access_token
 from app.experiment_schemas import (
     AlertResponse,
+    ApprovalDecisionRequest,
     DemoResetResponse,
     ExperimentResponse,
     InvestigationResponse,
@@ -18,10 +20,16 @@ from app.experiment_schemas import (
     UserResponse,
 )
 from app.experiment_store import ExperimentStore, UserRecord
+from app.investigation_service import (
+    ApprovalConflictError,
+    InvestigationService,
+    InvestigationVersionConflictError,
+)
 
 
 def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool) -> FastAPI:
     store = ExperimentStore(database_url)
+    investigation_service = InvestigationService(store)
     bearer = HTTPBearer(auto_error=False)
 
     @asynccontextmanager
@@ -120,14 +128,37 @@ def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool
             record = store.create_investigation(alert_id, user.id, idempotency_key, "heuristic")
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return InvestigationResponse.model_validate(record, from_attributes=True)
+        detail = investigation_service.run_if_needed(record.id)
+        return InvestigationResponse.model_validate(detail)
 
     @app.get("/api/v1/investigations/{investigation_id}", response_model=InvestigationResponse)
     async def investigation(investigation_id: str, _: UserRecord = Depends(current_user)) -> InvestigationResponse:
-        record = store.get_investigation(investigation_id)
-        if not record:
+        detail = store.investigation_detail(investigation_id)
+        if not detail:
             raise HTTPException(status_code=404, detail="Investigation not found")
-        return InvestigationResponse.model_validate(record, from_attributes=True)
+        return InvestigationResponse.model_validate(detail)
+
+    @app.post("/api/v1/approvals/{approval_id}/decision", response_model=InvestigationResponse)
+    async def decide_approval(
+        approval_id: str,
+        payload: ApprovalDecisionRequest,
+        user: UserRecord = Depends(require_roles("approver")),
+        idempotency_key: str = Header(alias="Idempotency-Key", min_length=4, max_length=160),
+    ) -> InvestigationResponse:
+        try:
+            detail = investigation_service.decide_approval(
+                approval_id=approval_id,
+                actor_id=user.id,
+                decision=payload.decision,
+                comment=payload.comment,
+                expected_version=payload.expected_version,
+                idempotency_key=idempotency_key,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ApprovalConflictError, InvestigationVersionConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return InvestigationResponse.model_validate(detail)
 
     @app.post("/api/v1/demo/reset", response_model=DemoResetResponse)
     async def reset_demo(
@@ -139,4 +170,3 @@ def create_experiment_app(*, database_url: str, jwt_secret: str, demo_mode: bool
         return DemoResetResponse(experiments=store.reset_demo())
 
     return app
-

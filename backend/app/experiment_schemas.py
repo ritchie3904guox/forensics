@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -56,9 +56,46 @@ class InvestigationResponse(BaseModel):
     root_cause: str = ""
     confidence: float = 0.0
     summary: str = ""
+    proposed_action: str = ""
+    action_executed: bool = False
+    recovery_verified: bool = False
+    steps: list["InvestigationStepResponse"] = Field(default_factory=list)
+    evidence: list["EvidenceResponse"] = Field(default_factory=list)
+    approval: "ApprovalResponse | None" = None
+
+
+class InvestigationStepResponse(BaseModel):
+    sequence: int
+    phase: str
+    action: str
+    arguments: dict[str, Any]
+    observation: str
+    evidence_id: str
+    cost: float
+    budget_remaining: float
+    batch_id: str
+
+
+class EvidenceResponse(BaseModel):
+    id: str
+    evidence_type: str
+    summary: str
+    payload: dict[str, Any]
+
+
+class ApprovalResponse(BaseModel):
+    id: str
+    action: str
+    status: Literal["pending", "approved", "rejected", "executed"]
+    comment: str = ""
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    comment: str = Field(default="", max_length=1000)
+    expected_version: int = Field(ge=1)
 
 
 class DemoResetResponse(BaseModel):
     status: Literal["reset"] = "reset"
     experiments: int
-
