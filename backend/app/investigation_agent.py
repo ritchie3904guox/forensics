@@ -95,12 +95,19 @@ class InvestigationAgent:
     def __init__(self, *, budget: float = 12.0):
         self.initial_budget = budget
 
-    def run(self, scenario: SyntheticScenario) -> InvestigationResult:
+    def run(
+        self,
+        scenario: SyntheticScenario,
+        *,
+        recalled_memories: tuple[tuple[str, str], ...] = (),
+    ) -> InvestigationResult:
         gateway = ScenarioGateway(scenario)
         budget = self.initial_budget
         steps: list[InvestigationStep] = []
         evidence: list[AgentEvidence] = []
         context = ContextEnvelope()
+        for memory_id, memory_text in recalled_memories:
+            context.add_evidence(memory_id, "historical_memory", memory_text)
 
         def record(
             phase: InvestigationPhase,

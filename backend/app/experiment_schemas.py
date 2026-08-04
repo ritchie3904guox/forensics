@@ -59,6 +59,7 @@ class InvestigationResponse(BaseModel):
     proposed_action: str = ""
     action_executed: bool = False
     recovery_verified: bool = False
+    recalled_memory_ids: list[str] = Field(default_factory=list)
     steps: list["InvestigationStepResponse"] = Field(default_factory=list)
     evidence: list["EvidenceResponse"] = Field(default_factory=list)
     approval: "ApprovalResponse | None" = None

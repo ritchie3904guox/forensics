@@ -79,6 +79,7 @@ class InvestigationRecord(ExperimentBase):
     proposed_action: Mapped[str] = mapped_column(String(80), default="")
     action_executed: Mapped[bool] = mapped_column(default=False)
     recovery_verified: Mapped[bool] = mapped_column(default=False)
+    recalled_memory_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
@@ -164,6 +165,35 @@ class OutboxEventRecord(ExperimentBase):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class IncidentMemoryRecord(ExperimentBase):
+    __tablename__ = "incident_memories"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    investigation_id: Mapped[str] = mapped_column(String(80), index=True)
+    text: Mapped[str] = mapped_column(String(4000))
+    memory_type: Mapped[str] = mapped_column(String(40))
+    verification: Mapped[str] = mapped_column(String(24), index=True)
+    confidence: Mapped[float] = mapped_column(Float)
+    provenance_ids: Mapped[list[str]] = mapped_column(JSON)
+    tags: Mapped[dict[str, str]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MemoryConflictRecord(ExperimentBase):
+    __tablename__ = "memory_conflicts"
+    __table_args__ = (
+        UniqueConstraint("memory_id", "conflicting_memory_id", name="uq_memory_conflict_pair"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    memory_id: Mapped[str] = mapped_column(ForeignKey("incident_memories.id", ondelete="CASCADE"))
+    conflicting_memory_id: Mapped[str] = mapped_column(ForeignKey("incident_memories.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class IdempotencyRecord(ExperimentBase):
     __tablename__ = "idempotency_records"
     __table_args__ = (UniqueConstraint("actor_id", "idempotency_key", "operation", name="uq_idempotent_operation"),)
@@ -194,6 +224,8 @@ class ExperimentStore:
     def reset_demo(self) -> int:
         with self.session_factory.begin() as db:
             for model in (
+                MemoryConflictRecord,
+                IncidentMemoryRecord,
                 InvestigationEventRecord,
                 ActionExecutionRecord,
                 ApprovalRequestRecord,
@@ -406,6 +438,7 @@ class ExperimentStore:
                 "proposed_action": investigation.proposed_action,
                 "action_executed": investigation.action_executed,
                 "recovery_verified": investigation.recovery_verified,
+                "recalled_memory_ids": investigation.recalled_memory_ids or [],
                 "steps": [
                     {
                         "sequence": item.sequence,

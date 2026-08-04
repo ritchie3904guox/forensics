@@ -18,6 +18,7 @@ from app.experiment_store import (
     OutboxEventRecord,
 )
 from app.investigation_agent import InvestigationAgent
+from app.persistent_memory import PersistentIncidentMemoryRepository
 from app.simulator import generate_scenario
 
 
@@ -32,21 +33,35 @@ class InvestigationVersionConflictError(RuntimeError):
 class InvestigationService:
     """Application boundary for deterministic diagnosis and guarded actions."""
 
-    def __init__(self, store: ExperimentStore, action_executor: SyntheticActionExecutor | None = None):
+    def __init__(
+        self,
+        store: ExperimentStore,
+        action_executor: SyntheticActionExecutor | None = None,
+        memory_repository: PersistentIncidentMemoryRepository | None = None,
+    ):
         self.store = store
         self.action_executor = action_executor or SyntheticActionExecutor()
+        self.memory_repository = memory_repository or PersistentIncidentMemoryRepository(store)
 
     def run_if_needed(self, investigation_id: str) -> dict:
         if self.store.has_investigation_steps(investigation_id):
             detail = self.store.investigation_detail(investigation_id)
             assert detail is not None
+            experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+            self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
             return detail
 
         experiment_id, seed, split, root_cause = self.store.scenario_identity_for_investigation(investigation_id)
         scenario = generate_scenario(ScenarioType(root_cause), seed=seed, split=split)
         if scenario.id != experiment_id:
             raise RuntimeError("Synthetic scenario identity mismatch")
-        result = InvestigationAgent().run(scenario)
+        recalled = self.memory_repository.search(
+            "ExperimentOps checkout conversion anomaly diagnosis",
+            tags={"product": "experimentops"},
+            limit=3,
+        )
+        recalled_memories = tuple((item.memory.id, item.memory.text) for item in recalled)
+        result = InvestigationAgent().run(scenario, recalled_memories=recalled_memories)
 
         with self.store.session_factory.begin() as db:
             investigation = db.get(InvestigationRecord, investigation_id)
@@ -112,6 +127,7 @@ class InvestigationService:
                         )
                     )
                 investigation.status = result.status
+                investigation.recalled_memory_ids = [memory_id for memory_id, _ in recalled_memories]
                 investigation.root_cause = result.root_cause
                 investigation.confidence = result.confidence
                 investigation.summary = result.summary
@@ -152,6 +168,7 @@ class InvestigationService:
 
         detail = self.store.investigation_detail(investigation_id)
         assert detail is not None
+        self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
         return detail
 
     def decide_approval(
@@ -249,6 +266,8 @@ class InvestigationService:
 
         detail = self.store.investigation_detail(investigation_id)
         assert detail is not None
+        experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+        self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
         return detail
 
     def execute_approved_action(self, approval_id: str) -> dict:
@@ -263,6 +282,8 @@ class InvestigationService:
             if existing is not None:
                 detail = self.store.investigation_detail(investigation_id)
                 assert detail is not None
+                experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+                self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
                 return detail
             if approval.status != "approved":
                 raise ApprovalConflictError("Action execution requires an approved request")
@@ -335,4 +356,6 @@ class InvestigationService:
 
         detail = self.store.investigation_detail(investigation_id)
         assert detail is not None
+        experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+        self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
         return detail
