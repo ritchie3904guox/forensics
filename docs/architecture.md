@@ -157,6 +157,8 @@ RAG 只用于补充诊断证据，不能成为高风险动作的唯一依据，�
 
 Docker Compose 包含 `runtime-api`、`migrate`、`worker`、`mysql`、`redis`、`minio`、`minio-init` 和 `qdrant`。API 与 Worker 在迁移成功后启动。默认端到端演示不依赖 Qdrant/MinIO，但保留它们作为企业适配与产物存储边界。
 
+仓库同时规划[单宿主机 + 单虚拟机部署方案](single-vm-deployment.md)：Windows 宿主机作为访问与运维端，Linux 虚拟机运行 Nginx、API、Worker、迁移任务和全部中间件。该拓扑通过私网、反向代理和端口收敛模拟生产边界，但整台虚拟机仍是单点故障，因此不称为分布式或高可用部署。
+
 生产接入仍需补充真实数据 Gateway、外部身份提供方、Secret Manager、TLS/反向代理、备份与保留策略，不能直接把合成演示配置当作正式生产配置。
 
 ## 12. 关键源码
