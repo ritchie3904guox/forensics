@@ -70,7 +70,7 @@ def train(args: argparse.Namespace) -> dict[str, object]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run LoRA SFT for tool-use decision JSON.")
+    parser = argparse.ArgumentParser(description="Run optional LoRA SFT for runtime Planner/Finalizer JSON.")
     parser.add_argument("--model-name", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--train-file", type=Path, default=Path("experiments/tool_use_alignment/data/sft_train.jsonl"))
     parser.add_argument("--eval-file", type=Path, default=Path("experiments/tool_use_alignment/data/sft_eval.jsonl"))

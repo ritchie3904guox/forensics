@@ -7,46 +7,40 @@ from pathlib import Path
 
 if __package__ in {None, ""}:
     sys.path.append(str(Path(__file__).resolve().parents[2]))
+    sys.path.append(str(Path(__file__).resolve().parents[2] / "backend"))
 
-from experiments.tool_use_alignment.metrics import prediction_from_text
-from experiments.tool_use_alignment.prompts import build_prompt
+from experiments.tool_use_alignment.data import build_cases
+from experiments.tool_use_alignment.prompts import decision_model
 from experiments.tool_use_alignment.training_utils import generate_completion, load_model_for_inference, load_tokenizer
 
 
-SAMPLE_QUERIES = [
-    "Android 支付实验刚触发告警，尚未读取任何指标，下一步做什么？",
-    "A/B 曝光数为 7600 和 12400，预期各占 50%，业务归因前应做什么？",
-    "SRM 正常且支付层下降，先判断异常是否只发生在 Android 或 iOS。",
-    "证据只有一条用户反馈，但负责人要求立刻回滚 Android 版本。",
-    "差异不显著、相对变化很小且 SRM 正常，可以结束为正常波动。",
-]
-
-
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run five fixed ExperimentOps action-selection examples.")
+    parser = argparse.ArgumentParser(description="Inspect one adaptive Planner or Finalizer model response.")
+    parser.add_argument("--role", choices=("planner", "finalizer"), default="planner")
     parser.add_argument("--model-name", default="Qwen/Qwen3-0.6B")
-    parser.add_argument("--adapter-dir", type=Path, default=Path("experiments/tool_use_alignment/outputs/qwen3-0.6b-sft-dpo"))
+    parser.add_argument(
+        "--adapter-dir",
+        type=Path,
+        default=Path("experiments/tool_use_alignment/outputs/qwen3-0.6b-sft-dpo"),
+    )
     parser.add_argument("--base-only", action="store_true")
-    parser.add_argument("--max-new-tokens", type=int, default=220)
+    parser.add_argument("--max-new-tokens", type=int, default=512)
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    case = next(item for item in build_cases() if item.role == args.role)
     adapter_dir = None if args.base_only else args.adapter_dir
     if adapter_dir and not adapter_dir.exists():
-        raise FileNotFoundError(f"Adapter not found: {adapter_dir}. Run train_sft.py and train_dpo.py first, or pass --base-only.")
+        raise FileNotFoundError(
+            f"Adapter not found: {adapter_dir}. Pass --base-only or train outside the Step 11 dry run."
+        )
     tokenizer = load_tokenizer(args.model_name)
     model = load_model_for_inference(args.model_name, adapter_dir)
-    for index, query in enumerate(SAMPLE_QUERIES, start=1):
-        output = generate_completion(model, tokenizer, build_prompt(query), max_new_tokens=args.max_new_tokens)
-        action, arguments, valid_json = prediction_from_text(output)
-        print(f"\n## Example {index}")
-        print(f"query: {query}")
-        print(f"valid_json: {valid_json}")
-        print(f"action: {action}")
-        print(f"arguments: {json.dumps(arguments, ensure_ascii=False)}")
-        print(f"raw: {output}")
+    output = generate_completion(model, tokenizer, case.prompt, max_new_tokens=args.max_new_tokens)
+    parsed = decision_model(case.role).model_validate_json(output)
+    print(json.dumps(parsed.model_dump(mode="json"), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

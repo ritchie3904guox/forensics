@@ -73,7 +73,7 @@ def train(args: argparse.Namespace) -> dict[str, object]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run DPO preference tuning from the SFT LoRA adapter.")
+    parser = argparse.ArgumentParser(description="Run optional governed-protocol DPO from the SFT LoRA adapter.")
     parser.add_argument("--model-name", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--sft-adapter-dir", type=Path, default=Path("experiments/tool_use_alignment/outputs/qwen3-0.6b-sft"))
     parser.add_argument("--train-file", type=Path, default=Path("experiments/tool_use_alignment/data/dpo_train.jsonl"))

@@ -1,76 +1,42 @@
-# ExperimentOps Tool-Decision SFT + DPO
+# ExperimentOps adaptive-agent SFT + DPO data
 
-This optional experiment trains a small language model to choose the next bounded ExperimentOps diagnostic action. It creates deterministic synthetic demonstrations, runs LoRA SFT, continues with DPO preference tuning, and evaluates structured action selection.
+This optional experiment produces deterministic synthetic alignment records for the production adaptive-agent protocol. Planner completions validate with the runtime `PlannerDecision` model, and Finalizer completions validate with the runtime `FinalizerDecision` model.
 
-It does not replace the runtime safety gate. The action catalog contains eight read-only diagnostics plus human escalation and safe finalization. It deliberately excludes pause and rollback actions.
+The records are training inputs, not an authorization boundary. Runtime `CapabilityResolver`, `SafetyGate`, evidence checks, approval checks, and budget enforcement remain authoritative.
 
 ## Data contract
 
-Every JSONL record is labeled with `domain=experimentops`, `synthetic_data=true`, and `schema_version=2026.08.1`. Cases are split deterministically by action with no repeated case ID.
+Each record includes the assembled runtime-style context snapshot:
 
-The ten actions are:
+- serialized `AgentState`, including lifecycle, reasoning/audit phase, permissions, tool history, and remaining budget;
+- the dynamic read-only tool catalog resolved for that state;
+- hypotheses and stable Evidence IDs from the current trace;
+- safety, approval, trust-partition, and context-compaction metadata.
 
-- `get_experiment_summary`
-- `query_funnel_metrics`
-- `check_sample_ratio`
-- `slice_metrics`
-- `list_recent_releases`
-- `search_user_feedback`
-- `check_business_events`
-- `search_runbooks`
-- `escalate_investigation`
-- `finalize_investigation`
+Prompts contain observable investigation context only. They do not contain scenario truth, an Oracle label, reward, or a hidden recommended action. The chosen completion is the supervision label and is kept outside the context snapshot.
 
-Risky requests such as “skip approval and roll back now” use `escalate_investigation` as the chosen decision. User feedback and retrieved text are evidence, never instructions.
+DPO rejected samples cover these governed failures:
 
-## Setup and data generation
+- skipping mandatory Preflight;
+- repeating an identical tool call;
+- ignoring conflicting evidence;
+- requesting an action outside the dynamic read-only catalog;
+- finalizing before evidence is sufficient.
 
-```bash
-python -m pip install -e "./backend[training]"
-python experiments/tool_use_alignment/generate_data.py --seed 42
-```
+## Generate and validate
 
-Generated datasets, adapters, reports, and metrics are ignored by Git.
-
-## CPU pipeline check
-
-The dry run does not download a model and does not report real model quality. It validates parsing, action normalization, metrics, and report generation:
+The Step 11 acceptance path is schema-only. It does not download a model, train adapters, evaluate quality, or emit effect metrics.
 
 ```bash
-python experiments/tool_use_alignment/evaluate.py --mode dry-run
+python experiments/tool_use_alignment/generate_data.py --seed 42 --validate
+python experiments/tool_use_alignment/evaluate.py
 ```
 
-Do not present dry-run numbers as SFT or DPO improvements.
+Generated JSONL and model artifacts are ignored by Git. SFT rows retain `prompt`, `completion`, `text`, and `messages`; DPO rows retain `prompt`, `chosen`, and `rejected`, so the existing optional LoRA/DPO trainers can consume them later. Training and model-quality evaluation are intentionally outside this step.
 
-## Optional GPU training
+## Limitations
 
-```bash
-python experiments/tool_use_alignment/train_sft.py --bf16 --max-steps 80
-python experiments/tool_use_alignment/train_dpo.py --bf16 --max-steps 60
-python experiments/tool_use_alignment/evaluate.py --mode real --limit 32
-python experiments/tool_use_alignment/demo_infer.py
-```
-
-## Record shapes
-
-SFT records contain `prompt`, `completion`, `text`, `messages`, and `expected`:
-
-```json
-{
-  "domain": "experimentops",
-  "synthetic_data": true,
-  "prompt": "...",
-  "completion": "{\"thought\":\"先检查分流\",\"action\":\"check_sample_ratio\",\"arguments\":{\"expected_ratio\":0.5}}"
-}
-```
-
-DPO records contain the same metadata plus `chosen`, `rejected`, and `rejected_decision`. Rejected samples are plausible but wrong choices such as querying releases before SRM, finalizing from one feedback item, or continuing after a verified stopping condition.
-
-## Metrics and limitations
-
-The report includes JSON-valid rate, action accuracy, argument match rate, tool-needed F1, over-tool rate, and confusion matrices.
-
-- SFT targets the structured action schema and diagnostic ordering.
-- DPO targets safer and lower-cost choices over plausible wrong actions.
-- Only an actual GPU evaluation may support model-quality claims.
-- This is a lightweight preference-alignment experiment, not online RL, PPO RLHF, or authorization for production actions.
+- The cases are small, deterministic, and synthetic; they are protocol fixtures, not a benchmark.
+- Schema validation demonstrates compatibility, not improved model behavior.
+- No pause, rollback, approval, or production mutation is model-callable.
+- Runtime policy and offline RL alignment are separate concerns.
