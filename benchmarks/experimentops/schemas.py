@@ -56,7 +56,7 @@ class ScenarioSpec(StrictBenchmarkModel):
     oracle: OracleLabel
 
     def public_payload(self) -> dict[str, Any]:
-        return self.model_dump(exclude={"oracle"})
+        return self.model_dump(exclude={"oracle", "family", "template_id", "split", "seed"})
 
 
 class BenchmarkCase(StrictBenchmarkModel):
