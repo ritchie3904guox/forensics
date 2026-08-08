@@ -11,6 +11,7 @@ from app.experiment_store import (
     ContextSnapshotRecord,
     EvidenceRecord,
     ExperimentStore,
+    HypothesisRecord,
     IdempotencyRecord,
     InvestigationEventRecord,
     InvestigationRecord,
@@ -55,6 +56,33 @@ class InvestigationService:
             self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
             return detail
 
+        with self.store.session_factory.begin() as db:
+            investigation = db.get(InvestigationRecord, investigation_id)
+            if investigation is None:
+                raise LookupError("Investigation not found")
+            started = db.scalar(
+                select(InvestigationEventRecord.id).where(
+                    InvestigationEventRecord.event_key == f"{investigation_id}:started"
+                )
+            )
+            if started is None:
+                investigation.status = "running"
+                investigation.reasoning_phase = "preflight"
+                investigation.version += 1
+                db.add(
+                    InvestigationEventRecord(
+                        event_key=f"{investigation_id}:started",
+                        investigation_id=investigation_id,
+                        event_type="investigation.started",
+                        payload={
+                            "policy_requested": investigation.policy,
+                            "status": "running",
+                            "reasoning_phase": "preflight",
+                            "budget": investigation.budget_remaining,
+                        },
+                    )
+                )
+
         experiment_id = self.store.experiment_id_for_investigation(investigation_id)
         experiment_data = self.store.experiment_data_for_investigation(investigation_id)
         recalled = self.memory_repository.search(
@@ -69,6 +97,7 @@ class InvestigationService:
             requested_policy,
             experiment_data,
             recalled_memories=recalled_memories,
+            trace_scope=investigation_id,
         )
 
         with self.store.session_factory.begin() as db:
@@ -81,32 +110,59 @@ class InvestigationService:
                 )
             )
             if already_persisted is None:
-                db.add(
-                    InvestigationEventRecord(
-                        event_key=f"{investigation_id}:started",
-                        investigation_id=investigation_id,
-                        event_type="investigation.started",
-                        payload={
-                            "policy_requested": result.policy_requested,
-                            "policy_used": result.policy_used,
-                            "budget": investigation.budget_remaining,
-                        },
-                    )
-                )
                 evidence_ids: dict[str, str] = {}
+                steps_by_evidence_id = {step.evidence_id: step for step in result.steps}
                 for item in result.evidence:
                     stored_id = f"{investigation_id}_{item.id}"
                     evidence_ids[item.id] = stored_id
+                    source_step = steps_by_evidence_id.get(item.id)
                     db.add(
                         EvidenceRecord(
                             id=stored_id,
                             investigation_id=investigation_id,
                             evidence_type=item.evidence_type,
+                            source_type="tool",
+                            action_name=source_step.action if source_step else "",
+                            action_arguments=source_step.arguments if source_step else {},
+                            observation=source_step.observation if source_step else item.summary,
                             summary=item.summary,
                             payload=item.payload,
                         )
                     )
+                for item in result.hypotheses:
+                    hypothesis_id = f"{investigation_id}_hyp_{item.code}"
+                    db.add(
+                        HypothesisRecord(
+                            id=hypothesis_id,
+                            investigation_id=investigation_id,
+                            code=item.code,
+                            statement=item.statement,
+                            status=item.status,
+                            confidence=item.confidence,
+                        )
+                    )
+                    db.add(
+                        InvestigationEventRecord(
+                            event_key=f"{investigation_id}:hypothesis:{item.code}",
+                            investigation_id=investigation_id,
+                            event_type="hypothesis.updated",
+                            payload={
+                                "hypothesis_id": hypothesis_id,
+                                "code": item.code,
+                                "status": item.status,
+                                "confidence": item.confidence,
+                            },
+                        )
+                    )
                 for step in result.steps:
+                    evidence_item = next(item for item in result.evidence if item.id == step.evidence_id)
+                    knowledge_versions = sorted(
+                        {
+                            str(item["version"])
+                            for item in evidence_item.payload.get("items", [])
+                            if isinstance(item, dict) and item.get("version")
+                        }
+                    )
                     db.add(
                         InvestigationStepRecord(
                             id=f"{investigation_id}_step_{step.sequence}",
@@ -133,15 +189,23 @@ class InvestigationService:
                                 "action": step.action,
                                 "observation": step.observation,
                                 "evidence_id": evidence_ids[step.evidence_id],
+                                "evidence_type": evidence_item.evidence_type,
+                                "knowledge_versions": knowledge_versions,
                                 "budget_remaining": step.budget_remaining,
                                 "batch_id": step.batch_id,
+                                "reasoning_phase": (
+                                    "preflight"
+                                    if step.phase.value in {"triage", "data_quality"}
+                                    else "adaptive_investigation"
+                                ),
                             },
                         )
                     )
                 for decision in result.model_decisions:
+                    decision_id = f"{investigation_id}_decision_{decision.sequence}"
                     db.add(
                         ModelDecisionRecord(
-                            id=f"{investigation_id}_decision_{decision.sequence}",
+                            id=decision_id,
                             investigation_id=investigation_id,
                             decision_type=decision.decision_type,
                             current_focus=decision.current_focus,
@@ -157,6 +221,31 @@ class InvestigationService:
                                 evidence_ids[evidence_id]
                                 for evidence_id in decision.conflicting_evidence_ids
                             ],
+                            provider=decision.provider,
+                            model=decision.model,
+                            trace_id=decision.trace_id,
+                            attempt_count=decision.attempt_count,
+                            request_ids=list(decision.request_ids),
+                            repair_attempted=decision.repair_attempted,
+                            error_type=decision.error_type,
+                        )
+                    )
+                    db.add(
+                        InvestigationEventRecord(
+                            event_key=f"{investigation_id}:model:{decision.sequence}",
+                            investigation_id=investigation_id,
+                            event_type="model.decision",
+                            payload={
+                                "decision_id": decision_id,
+                                "decision_type": decision.decision_type,
+                                "provider": decision.provider,
+                                "model": decision.model,
+                                "trace_id": decision.trace_id,
+                                "attempt_count": decision.attempt_count,
+                                "request_ids": list(decision.request_ids),
+                                "repair_attempted": decision.repair_attempted,
+                                "error_type": decision.error_type,
+                            },
                         )
                     )
                 decision_sequences = {decision.sequence for decision in result.model_decisions}
@@ -181,6 +270,9 @@ class InvestigationService:
                         )
                     )
                 investigation.status = result.status
+                investigation.reasoning_phase = (
+                    "adaptive_investigation" if result.status == "needs_human" else "resolution"
+                )
                 investigation.policy_used = result.policy_used
                 investigation.degraded = result.degraded
                 investigation.degradation_reason = result.degradation_reason
@@ -219,7 +311,24 @@ class InvestigationService:
                             event_key=f"{investigation_id}:approval:requested",
                             investigation_id=investigation_id,
                             event_type="approval.requested",
-                            payload={"approval_id": approval_id, "action": result.proposed_action},
+                            payload={
+                                "approval_id": approval_id,
+                                "action": result.proposed_action,
+                                "status": "awaiting_approval",
+                                "reasoning_phase": "resolution",
+                            },
+                        )
+                    )
+                elif result.status == "needs_human":
+                    db.add(
+                        InvestigationEventRecord(
+                            event_key=f"{investigation_id}:needs_human",
+                            investigation_id=investigation_id,
+                            event_type="investigation.needs_human",
+                            payload={
+                                "reason": result.degradation_reason,
+                                "reasoning_phase": investigation.reasoning_phase,
+                            },
                         )
                     )
                 else:
@@ -232,6 +341,8 @@ class InvestigationService:
                                 "root_cause": result.root_cause,
                                 "confidence": result.confidence,
                                 "action_executed": False,
+                                "status": "completed",
+                                "reasoning_phase": "resolution",
                             },
                         )
                     )
@@ -288,7 +399,12 @@ class InvestigationService:
                             event_key=f"{investigation.id}:approval:rejected",
                             investigation_id=investigation.id,
                             event_type="approval.rejected",
-                            payload={"approval_id": approval.id, "comment": comment},
+                            payload={
+                                "approval_id": approval.id,
+                                "comment": comment,
+                                "status": "completed",
+                                "reasoning_phase": "resolution",
+                            },
                         )
                     )
                     db.add(
@@ -301,6 +417,8 @@ class InvestigationService:
                                 "confidence": investigation.confidence,
                                 "action_executed": False,
                                 "recovery_verified": False,
+                                "status": "completed",
+                                "reasoning_phase": "resolution",
                             },
                         )
                     )
@@ -313,7 +431,12 @@ class InvestigationService:
                             event_key=f"{investigation.id}:approval:approved",
                             investigation_id=investigation.id,
                             event_type="approval.approved",
-                            payload={"approval_id": approval.id, "action": approval.action},
+                            payload={
+                                "approval_id": approval.id,
+                                "action": approval.action,
+                                "status": "verifying",
+                                "reasoning_phase": "resolution",
+                            },
                         )
                     )
                     db.add(
@@ -429,6 +552,8 @@ class InvestigationService:
                             "approval_id": approval.id,
                             "action": approval.action,
                             "online_impact": execution.online_impact,
+                            "status": "completed",
+                            "reasoning_phase": "resolution",
                         },
                     )
                 )
@@ -442,6 +567,8 @@ class InvestigationService:
                             "confidence": investigation.confidence,
                             "action_executed": True,
                             "recovery_verified": verification.recovered,
+                            "status": "completed",
+                            "reasoning_phase": "resolution",
                         },
                     )
                 )

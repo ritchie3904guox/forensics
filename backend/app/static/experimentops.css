@@ -70,6 +70,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .empty-mark { margin-bottom: 22px; color: var(--blue); font: 300 84px/1 "Bahnschrift", sans-serif; }
 .diagnosis-summary { margin: 24px 28px; padding: 20px; border-left: 4px solid var(--blue); background: var(--blue-pale); }
 .diagnosis-summary strong { display: block; margin-bottom: 7px; font: 650 19px "Bahnschrift", sans-serif; }
+.lifecycle-state { margin: 18px 28px -10px; color: var(--muted); font: 600 10px "Cascadia Mono", monospace; letter-spacing: .08em; text-transform: uppercase; }
+.hypothesis-panel { margin: 0 28px 22px; padding: 16px; border: 1px solid #b9c5e8; background: #f4f6fd; }
+.hypothesis-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.hypothesis-chip { padding: 7px 9px; border: 1px solid #aebbdc; background: white; font-size: 11px; }
+.hypothesis-chip b { color: var(--blue); }
 .evidence-track { list-style: none; margin: 20px 28px 32px; padding: 0 0 0 24px; border-left: 2px solid #aebbdc; }
 .trace-step { position: relative; margin: 0 0 12px; padding: 14px 16px; border: 1px solid var(--line); background: white; }
 .trace-step::before { content: ""; position: absolute; left: -31px; top: 20px; width: 12px; height: 12px; border: 3px solid var(--panel); border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
@@ -84,6 +89,16 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .evidence-item { padding: 12px; border: 1px solid var(--line); background: #f2f5f3; }
 .evidence-item b { display: block; margin-bottom: 6px; color: var(--blue); font: 600 10px "Cascadia Mono", monospace; text-transform: uppercase; }
 .evidence-item p { margin: 0; font-size: 12px; line-height: 1.5; }
+.provenance-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.provenance-lane { min-width: 0; padding: 14px; border: 1px solid var(--line); background: white; }
+.provenance-lane h4 { margin: 0 0 10px; font: 650 11px "Cascadia Mono", monospace; letter-spacing: .06em; text-transform: uppercase; }
+.model-lane { border-top: 3px solid var(--blue); }
+.fact-lane { border-top: 3px solid var(--green); }
+.memory-lane { border-top: 3px solid var(--amber); }
+.runbook-lane { border-top: 3px solid #7552a6; }
+.provenance-item { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.provenance-item:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.provenance-item small { display: block; color: var(--muted); font-family: "Cascadia Mono", monospace; }
 
 .approval-content { flex: 1; padding: 24px 22px; }
 .muted { color: var(--muted); line-height: 1.65; }
@@ -121,6 +136,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
   .experiment-rail, .approval-rail { border: 0; border-bottom: 1px solid var(--line); }
   .experiment-list { grid-template-columns: 1fr; }
   .evidence-grid { grid-template-columns: 1fr; }
+  .provenance-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }

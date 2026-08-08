@@ -52,6 +52,21 @@ class InvestigationModelDecision:
     expected_signal: str = ""
     supporting_evidence_ids: tuple[str, ...] = ()
     conflicting_evidence_ids: tuple[str, ...] = ()
+    provider: str = ""
+    model: str = ""
+    trace_id: str = ""
+    attempt_count: int = 0
+    request_ids: tuple[str, ...] = ()
+    repair_attempted: bool = False
+    error_type: str = ""
+
+
+@dataclass(frozen=True)
+class InvestigationHypothesis:
+    code: str
+    statement: str
+    status: str
+    confidence: float
 
 
 @dataclass(frozen=True)
@@ -80,6 +95,7 @@ class InvestigationResult:
     degradation_reason: str = ""
     model_decisions: tuple[InvestigationModelDecision, ...] = ()
     context_snapshots: tuple[InvestigationContextSnapshot, ...] = ()
+    hypotheses: tuple[InvestigationHypothesis, ...] = ()
 
 
 @dataclass
@@ -105,8 +121,9 @@ class ContextEnvelope:
 
 
 class InvestigationAgent:
-    def __init__(self, *, budget: float = 12.0):
+    def __init__(self, *, budget: float = 12.0, knowledge_index: Any | None = None):
         self.initial_budget = budget
+        self.knowledge_index = knowledge_index
 
     def run(
         self,
@@ -114,7 +131,7 @@ class InvestigationAgent:
         *,
         recalled_memories: tuple[tuple[str, str], ...] = (),
     ) -> InvestigationResult:
-        gateway = ScenarioGateway(scenario)
+        gateway = ScenarioGateway(scenario, self.knowledge_index)
         budget = self.initial_budget
         steps: list[InvestigationStep] = []
         evidence: list[AgentEvidence] = []

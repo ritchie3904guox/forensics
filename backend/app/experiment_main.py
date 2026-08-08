@@ -4,6 +4,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
+from time import sleep
 from typing import Protocol
 from uuid import uuid4
 
@@ -38,11 +39,11 @@ from app.model_backend import ModelBackend, ModelBackendConfig
 from app.incident_memory import IncidentMemoryIndex, MemoryIndexBackend
 from app.knowledge_retrieval import deterministic_dense_encoder, overlap_reranker
 from app.memory_index import QdrantIncidentMemoryIndex
-from app.outbox import OutboxDispatcher
+from app.outbox import InlineOutboxJobQueue, OutboxDispatcher, OutboxJobQueue
 from app.persistent_memory import PersistentIncidentMemoryRepository
 from app.policy_runtime import InvestigationPolicyRouter
 from app.readiness import ReadinessProbe, ReadinessReport
-from app.runbook_index import BgeM3DenseEncoder, RunbookIndexReadiness, qdrant_client
+from app.runbook_index import BgeM3DenseEncoder, QdrantRunbookIndex, RunbookIndexReadiness, qdrant_client
 from app.observability import (
     APPROVAL_DECISIONS,
     INVESTIGATIONS,
@@ -77,6 +78,7 @@ def create_experiment_app(
     qdrant_url: str = "http://qdrant:6333",
     runbook_alias: str = "experimentops_runbooks",
     runbook_required: bool = False,
+    runbook_dense_model: str = "BAAI/bge-m3",
     runbook_dense_dimension: int = 1024,
     memory_collection: str = "experimentops_memories",
     memory_dense_model: str = "BAAI/bge-m3",
@@ -85,6 +87,7 @@ def create_experiment_app(
     auto_create_schema: bool | None = None,
     synthetic_seed_on_start: bool | None = None,
     readiness_probe: ReadinessProbeLike | None = None,
+    outbox_job_queue: OutboxJobQueue | None = None,
 ) -> FastAPI:
     if agent_policy not in {"heuristic", "iql", "llm"}:
         raise ValueError(f"Unsupported AGENT_POLICY: {agent_policy}")
@@ -97,6 +100,18 @@ def create_experiment_app(
         timeout_seconds=llm_timeout_seconds,
         max_transport_retries=llm_max_transport_retries,
     )
+    resolved_knowledge_index = (
+        None
+        if demo_mode
+        else QdrantRunbookIndex(
+            client=qdrant_client(qdrant_url),
+            alias=runbook_alias,
+            dense_encoder=BgeM3DenseEncoder(
+                model_name=runbook_dense_model,
+                dimension=runbook_dense_dimension,
+            ),
+        )
+    )
     policy_router = InvestigationPolicyRouter(
         iql_checkpoint=iql_checkpoint,
         llm_api_key=llm_api_key,
@@ -106,6 +121,7 @@ def create_experiment_app(
         llm_timeout_seconds=llm_timeout_seconds,
         llm_max_transport_retries=llm_max_transport_retries,
         model_backend=model_backend,
+        knowledge_index=resolved_knowledge_index,
     )
     resolved_memory_index = memory_index or (
         IncidentMemoryIndex(
@@ -136,6 +152,14 @@ def create_experiment_app(
         policy_router=policy_router,
     )
     outbox_dispatcher = OutboxDispatcher(store, investigation_service)
+    if outbox_job_queue is not None:
+        resolved_outbox_job_queue = outbox_job_queue
+    elif demo_mode:
+        resolved_outbox_job_queue = InlineOutboxJobQueue(outbox_dispatcher)
+    else:
+        from app.celery_worker import CeleryOutboxJobQueue
+
+        resolved_outbox_job_queue = CeleryOutboxJobQueue(redis_url)
     resolved_runbook_readiness = (
         RunbookIndexReadiness(
             client=qdrant_client(qdrant_url, timeout=1.0),
@@ -177,6 +201,7 @@ def create_experiment_app(
     app.state.demo_mode = demo_mode
     app.state.synthetic_seed_on_start = should_seed_synthetic_data
     app.state.outbox_dispatcher = outbox_dispatcher
+    app.state.outbox_job_queue = resolved_outbox_job_queue
     app.state.memory_repository = memory_repository
     app.state.agent_policy = agent_policy
     app.state.readiness_probe = resolved_readiness_probe
@@ -316,7 +341,7 @@ def create_experiment_app(
             record = store.create_investigation(alert_id, user.id, idempotency_key, agent_policy)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        outbox_dispatcher.dispatch_pending(aggregate_id=record.id)
+        resolved_outbox_job_queue.enqueue()
         detail = store.investigation_detail(record.id)
         assert detail is not None
         INVESTIGATIONS.labels(
@@ -347,9 +372,22 @@ def create_experiment_app(
             raise HTTPException(status_code=404, detail="Investigation not found")
 
         def stream():
-            for event in store.list_investigation_events(investigation_id, after_id=last_event_id):
-                payload = json.dumps(event.payload, ensure_ascii=False, separators=(",", ":"))
-                yield f"id: {event.id}\nevent: {event.event_type}\ndata: {payload}\n\n"
+            cursor = last_event_id
+            while True:
+                events = store.list_investigation_events(investigation_id, after_id=cursor)
+                for event in events:
+                    cursor = event.id
+                    payload = json.dumps(event.payload, ensure_ascii=False, separators=(",", ":"))
+                    yield f"id: {event.id}\nevent: {event.event_type}\ndata: {payload}\n\n"
+                current = store.get_investigation(investigation_id)
+                if current is None or current.status in {
+                    "awaiting_approval",
+                    "needs_human",
+                    "completed",
+                    "failed",
+                }:
+                    break
+                sleep(0.25)
 
         return StreamingResponse(
             stream(),
@@ -378,6 +416,7 @@ def create_experiment_app(
             )
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        resolved_outbox_job_queue.enqueue()
         return InvestigationFeedbackResponse.model_validate(result)
 
     @app.post("/api/v1/approvals/{approval_id}/decision", response_model=InvestigationResponse)
@@ -400,8 +439,8 @@ def create_experiment_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ApprovalConflictError, InvestigationVersionConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        resolved_outbox_job_queue.enqueue()
         if payload.decision == "approved":
-            outbox_dispatcher.dispatch_pending(aggregate_id=detail["id"])
             detail = store.investigation_detail(detail["id"])
             assert detail is not None
         APPROVAL_DECISIONS.labels(decision=payload.decision).inc()

@@ -79,6 +79,7 @@ class InvestigationPolicyRouter:
         llm_timeout_seconds: float = 20.0,
         llm_max_transport_retries: int = 2,
         model_backend: ModelBackend | None = None,
+        knowledge_index: Any | None = None,
     ):
         self.iql_checkpoint = iql_checkpoint
         self.iql_policy = iql_policy
@@ -90,6 +91,7 @@ class InvestigationPolicyRouter:
         self.llm_timeout_seconds = llm_timeout_seconds
         self.llm_max_transport_retries = llm_max_transport_retries
         self.model_backend = model_backend
+        self.knowledge_index = knowledge_index
 
     def run(
         self,
@@ -97,9 +99,13 @@ class InvestigationPolicyRouter:
         scenario: ExperimentData,
         *,
         recalled_memories: tuple[tuple[str, str], ...] = (),
+        trace_scope: str = "investigation",
     ) -> InvestigationResult:
         if requested_policy == "heuristic":
-            result = InvestigationAgent().run(scenario, recalled_memories=recalled_memories)
+            result = InvestigationAgent(knowledge_index=self.knowledge_index).run(
+                scenario,
+                recalled_memories=recalled_memories,
+            )
             return replace(result, policy_requested="heuristic", policy_used="heuristic")
         if requested_policy == "iql":
             return self._run_iql_compatibility_path(scenario, recalled_memories)
@@ -111,7 +117,13 @@ class InvestigationPolicyRouter:
         except Exception as exc:
             return self._model_failure(str(exc), steps=(), evidence=(), budget_remaining=12.0)
 
-        result = AdaptiveInvestigationOrchestrator(planner_finalizer).run(
+        trace_setter = getattr(planner_finalizer, "set_trace_scope", None)
+        if callable(trace_setter):
+            trace_setter(trace_scope)
+        result = AdaptiveInvestigationOrchestrator(
+            planner_finalizer,
+            knowledge_index=self.knowledge_index,
+        ).run(
             scenario,
             recalled_memories=recalled_memories,
         )
@@ -136,7 +148,10 @@ class InvestigationPolicyRouter:
                 "IQL policy requires the Step 12 adaptive runtime alignment; the training environment is not a runtime dependency"
             )
         except Exception as exc:
-            fallback = InvestigationAgent().run(scenario, recalled_memories=recalled_memories)
+            fallback = InvestigationAgent(knowledge_index=self.knowledge_index).run(
+                scenario,
+                recalled_memories=recalled_memories,
+            )
             return replace(
                 fallback,
                 policy_requested="iql",

@@ -22,6 +22,7 @@ app = create_experiment_app(
     qdrant_url=settings.qdrant_url,
     runbook_alias=settings.runbook_alias,
     runbook_required=settings.runbook_required,
+    runbook_dense_model=settings.runbook_dense_model,
     runbook_dense_dimension=settings.runbook_dense_dimension,
     memory_collection=settings.memory_collection,
     memory_dense_model=settings.memory_dense_model,

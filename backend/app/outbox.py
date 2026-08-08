@@ -1,12 +1,24 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, Protocol
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 
 from app.experiment_store import ExperimentStore, OutboxEventRecord, utc_now
 from app.investigation_service import InvestigationService
+
+
+class OutboxJobQueue(Protocol):
+    def enqueue(self) -> None: ...
+
+
+class InlineOutboxJobQueue:
+    def __init__(self, dispatcher: OutboxDispatcher):
+        self.dispatcher = dispatcher
+
+    def enqueue(self) -> None:
+        self.dispatcher.dispatch_pending(limit=50)
 
 
 class OutboxDispatcher:
@@ -77,13 +89,23 @@ class OutboxDispatcher:
 
     def _claim(self, event_id: str) -> OutboxEventRecord | None:
         with self.store.session_factory.begin() as db:
-            event = db.get(OutboxEventRecord, event_id)
-            if event is None or event.status != "pending":
+            claimed_at = utc_now()
+            result = db.execute(
+                update(OutboxEventRecord)
+                .where(
+                    OutboxEventRecord.id == event_id,
+                    OutboxEventRecord.status == "pending",
+                )
+                .values(
+                    status="processing",
+                    attempts=OutboxEventRecord.attempts + 1,
+                    locked_at=claimed_at,
+                )
+            )
+            if result.rowcount != 1:
                 return None
-            event.status = "processing"
-            event.attempts += 1
-            event.locked_at = utc_now()
-            db.flush()
+            event = db.get(OutboxEventRecord, event_id)
+            assert event is not None
             db.expunge(event)
             return event
 

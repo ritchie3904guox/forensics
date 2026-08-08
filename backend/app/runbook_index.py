@@ -541,7 +541,11 @@ class QdrantRunbookIndex:
         dense = self.dense_encoder.encode([query])[0]
         conditions = []
         for key, value in (filters or {}).items():
-            payload_key = key if key in {"kind", "document_id", "version"} else f"tags.{key}"
+            payload_key = (
+                "kind"
+                if key == "doc_type"
+                else key if key in {"kind", "document_id", "version"} else f"tags.{key}"
+            )
             conditions.append(
                 models.FieldCondition(key=payload_key, match=models.MatchValue(value=value))
             )

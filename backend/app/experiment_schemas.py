@@ -50,10 +50,12 @@ class InvestigationResponse(BaseModel):
     id: str
     alert_id: str
     status: str
+    reasoning_phase: str = "preflight"
     policy: str
     policy_used: str = "heuristic"
     degraded: bool = False
     degradation_reason: str = ""
+    needs_human_reason: str = ""
     budget_remaining: float
     version: int
     root_cause: str = ""
@@ -65,6 +67,9 @@ class InvestigationResponse(BaseModel):
     recalled_memory_ids: list[str] = Field(default_factory=list)
     steps: list["InvestigationStepResponse"] = Field(default_factory=list)
     evidence: list["EvidenceResponse"] = Field(default_factory=list)
+    hypotheses: list["HypothesisResponse"] = Field(default_factory=list)
+    model_decisions: list["ModelDecisionResponse"] = Field(default_factory=list)
+    knowledge_versions: list[str] = Field(default_factory=list)
     approval: "ApprovalResponse | None" = None
 
 
@@ -83,8 +88,40 @@ class InvestigationStepResponse(BaseModel):
 class EvidenceResponse(BaseModel):
     id: str
     evidence_type: str
+    source_type: str = "tool"
+    action_name: str = ""
+    action_arguments: dict[str, Any] = Field(default_factory=dict)
+    observation: str = ""
     summary: str
     payload: dict[str, Any]
+
+
+class HypothesisResponse(BaseModel):
+    id: str
+    code: str
+    statement: str
+    status: str
+    confidence: float
+    source_decision_id: str | None = None
+
+
+class ModelDecisionResponse(BaseModel):
+    id: str
+    decision_type: str
+    current_focus: str
+    reason_summary: str
+    tool_name: str = ""
+    tool_arguments: dict[str, Any] = Field(default_factory=dict)
+    expected_signal: str = ""
+    supporting_evidence_ids: list[str] = Field(default_factory=list)
+    conflicting_evidence_ids: list[str] = Field(default_factory=list)
+    provider: str = ""
+    model: str = ""
+    trace_id: str = ""
+    attempt_count: int = 0
+    request_ids: list[str] = Field(default_factory=list)
+    repair_attempted: bool = False
+    error_type: str = ""
 
 
 class ApprovalResponse(BaseModel):

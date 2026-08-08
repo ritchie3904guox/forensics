@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from app.experiment_data import ExperimentData
-from app.knowledge_retrieval import HybridKnowledgeIndex, build_default_knowledge_index
+from app.knowledge_retrieval import build_default_knowledge_index
 from app.experiment_statistics import compare_conversion_rates, sample_ratio_test
 from app.tool_registry import ToolSpec, default_tool_registry, tool_catalog
 
@@ -22,7 +22,7 @@ _SPECS = tool_catalog()
 
 
 class ScenarioGateway:
-    def __init__(self, scenario: ExperimentData, knowledge_index: HybridKnowledgeIndex | None = None):
+    def __init__(self, scenario: ExperimentData, knowledge_index: Any | None = None):
         self.scenario = scenario
         self.knowledge_index = knowledge_index or build_default_knowledge_index()
 
@@ -96,19 +96,34 @@ def execute_tool(gateway: ScenarioGateway, action: str, arguments: dict[str, Any
         if domain:
             filters["domain"] = domain
         results = gateway.knowledge_index.search(query, filters=filters, limit=raw_limit)
-        items = [
-            {
-                "document_id": result.document.id,
-                "title": result.document.title,
-                "version": result.document.version,
-                "source": result.document.source,
-                "synthetic": result.document.synthetic,
-                "score": result.score,
-                "snippets": list(result.snippets),
-                "citations": list(result.citations),
-            }
-            for result in results
-        ]
+        items = []
+        for result in results:
+            if hasattr(result, "document"):
+                items.append(
+                    {
+                        "document_id": result.document.id,
+                        "title": result.document.title,
+                        "version": result.document.version,
+                        "source": result.document.source,
+                        "synthetic": result.document.synthetic,
+                        "score": result.score,
+                        "snippets": list(result.snippets),
+                        "citations": list(result.citations),
+                    }
+                )
+            else:
+                items.append(
+                    {
+                        "document_id": result.document_id,
+                        "title": result.title,
+                        "version": result.version,
+                        "source": result.source,
+                        "synthetic": False,
+                        "score": result.score,
+                        "snippets": [result.content],
+                        "citations": [result.citation],
+                    }
+                )
         return _observation(
             action,
             "runbook",

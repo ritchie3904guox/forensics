@@ -146,6 +146,13 @@ class ModelDecisionRecord(ExperimentBase):
     expected_signal: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
     supporting_evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     conflicting_evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    provider: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    model: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    trace_id: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    attempt_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    request_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    repair_attempted: Mapped[bool] = mapped_column(default=False, nullable=False)
+    error_type: Mapped[str] = mapped_column(String(80), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
@@ -683,6 +690,18 @@ class ExperimentStore:
             experiment = db.get(ExperimentRecord, experiment_id)
             if experiment is None:
                 raise LookupError("Experiment not found")
+            deterministic_window_id = f"window_{investigation_id}_{action}"
+            existing_after = db.get(ExperimentMetricWindowRecord, deterministic_window_id)
+            if existing_after is not None:
+                existing_before = db.scalar(
+                    select(ExperimentMetricWindowRecord).where(
+                        ExperimentMetricWindowRecord.experiment_id == experiment_id,
+                        ExperimentMetricWindowRecord.sequence == existing_after.sequence - 1,
+                    )
+                )
+                if existing_before is None:
+                    raise LookupError("Pre-action metric window not found")
+                return self._metric_window(existing_before), self._metric_window(existing_after)
             before_record = db.scalar(
                 select(ExperimentMetricWindowRecord)
                 .where(ExperimentMetricWindowRecord.experiment_id == experiment_id)
@@ -708,7 +727,7 @@ class ExperimentStore:
 
             sequence = before_record.sequence + 1
             after_record = ExperimentMetricWindowRecord(
-                id=f"window_{uuid4().hex[:24]}",
+                id=deterministic_window_id,
                 experiment_id=experiment_id,
                 sequence=sequence,
                 kind="post_action",
@@ -750,6 +769,20 @@ class ExperimentStore:
                     .order_by(EvidenceRecord.created_at, EvidenceRecord.id)
                 )
             )
+            hypotheses = list(
+                db.scalars(
+                    select(HypothesisRecord)
+                    .where(HypothesisRecord.investigation_id == investigation_id)
+                    .order_by(HypothesisRecord.created_at, HypothesisRecord.id)
+                )
+            )
+            model_decisions = list(
+                db.scalars(
+                    select(ModelDecisionRecord)
+                    .where(ModelDecisionRecord.investigation_id == investigation_id)
+                    .order_by(ModelDecisionRecord.created_at, ModelDecisionRecord.id)
+                )
+            )
             approval = db.scalar(
                 select(ApprovalRequestRecord).where(ApprovalRequestRecord.investigation_id == investigation_id)
             )
@@ -757,10 +790,14 @@ class ExperimentStore:
                 "id": investigation.id,
                 "alert_id": investigation.alert_id,
                 "status": investigation.status,
+                "reasoning_phase": investigation.reasoning_phase,
                 "policy": investigation.policy,
                 "policy_used": investigation.policy_used,
                 "degraded": investigation.degraded,
                 "degradation_reason": investigation.degradation_reason,
+                "needs_human_reason": (
+                    investigation.degradation_reason if investigation.status == "needs_human" else ""
+                ),
                 "budget_remaining": investigation.budget_remaining,
                 "version": investigation.version,
                 "root_cause": investigation.root_cause,
@@ -788,11 +825,55 @@ class ExperimentStore:
                     {
                         "id": item.id,
                         "evidence_type": item.evidence_type,
+                        "source_type": item.source_type,
+                        "action_name": item.action_name,
+                        "action_arguments": item.action_arguments,
+                        "observation": item.observation,
                         "summary": item.summary,
                         "payload": item.payload,
                     }
                     for item in evidence
                 ],
+                "hypotheses": [
+                    {
+                        "id": item.id,
+                        "code": item.code,
+                        "statement": item.statement,
+                        "status": item.status,
+                        "confidence": item.confidence,
+                        "source_decision_id": item.source_decision_id,
+                    }
+                    for item in hypotheses
+                ],
+                "model_decisions": [
+                    {
+                        "id": item.id,
+                        "decision_type": item.decision_type,
+                        "current_focus": item.current_focus,
+                        "reason_summary": item.reason_summary,
+                        "tool_name": item.tool_name,
+                        "tool_arguments": item.tool_arguments,
+                        "expected_signal": item.expected_signal,
+                        "supporting_evidence_ids": item.supporting_evidence_ids,
+                        "conflicting_evidence_ids": item.conflicting_evidence_ids,
+                        "provider": item.provider,
+                        "model": item.model,
+                        "trace_id": item.trace_id,
+                        "attempt_count": item.attempt_count,
+                        "request_ids": item.request_ids,
+                        "repair_attempted": item.repair_attempted,
+                        "error_type": item.error_type,
+                    }
+                    for item in model_decisions
+                ],
+                "knowledge_versions": sorted(
+                    {
+                        str(runbook["version"])
+                        for item in evidence
+                        for runbook in item.payload.get("items", [])
+                        if item.evidence_type == "runbook" and runbook.get("version")
+                    }
+                ),
                 "approval": None
                 if approval is None
                 else {

@@ -104,7 +104,8 @@ async function startInvestigation(alert) {
     state.selected = detail;
     renderExperiments();
     renderInvestigation(detail);
-    await readTrace(detail.id, 0);
+    const cursor = Number(sessionStorage.getItem(`trace:${detail.id}`) || 0);
+    await readTrace(detail.id, cursor);
   } catch (error) {
     toast(error.message);
   }
@@ -116,6 +117,7 @@ function renderInvestigation(detail) {
   $("investigation-content").hidden = false;
   $("investigation-title").textContent = `调查 ${detail.id.slice(-8)}`;
   $("budget-value").textContent = detail.budget_remaining.toFixed(2);
+  $("lifecycle-state").textContent = `${detail.status} / ${detail.reasoning_phase}`;
   $("diagnosis-summary").innerHTML = `
     <strong>${escapeHtml(detail.root_cause || "正在形成假设")}</strong>
     <span>置信度 ${percent(detail.confidence)} · ${escapeHtml(detail.summary)}</span>`;
@@ -139,12 +141,69 @@ function renderInvestigation(detail) {
     item.innerHTML = `<b>${escapeHtml(entry.evidence_type)}</b><p>${escapeHtml(entry.summary)}</p>`;
     evidence.appendChild(item);
   });
+  renderProvenance(detail);
   $("memory-count").textContent = `召回历史记忆 ${detail.recalled_memory_ids.length} 条`;
   renderApproval(detail);
 }
 
+function renderProvenance(detail) {
+  const hypotheses = $("hypothesis-list");
+  hypotheses.replaceChildren();
+  (detail.hypotheses || []).forEach((entry) => {
+    const item = document.createElement("div");
+    item.className = "hypothesis-chip";
+    item.innerHTML = `<b>${escapeHtml(entry.status)}</b> ${escapeHtml(entry.statement)}`;
+    hypotheses.appendChild(item);
+  });
+
+  const models = $("model-decision-list");
+  models.replaceChildren();
+  (detail.model_decisions || []).forEach((entry) => {
+    const item = document.createElement("div");
+    item.className = "provenance-item";
+    item.innerHTML = `<b>${escapeHtml(entry.decision_type)}</b><small>${escapeHtml(entry.provider || "runtime")} / ${escapeHtml(entry.model || detail.policy_used)} / ${escapeHtml(entry.trace_id || "no-trace")}</small>${escapeHtml(entry.reason_summary)}`;
+    models.appendChild(item);
+  });
+
+  const facts = $("tool-fact-list");
+  facts.replaceChildren();
+  (detail.evidence || []).filter((entry) => entry.source_type === "tool").forEach((entry) => {
+    const item = document.createElement("div");
+    item.className = "provenance-item";
+    item.innerHTML = `<b>${escapeHtml(entry.action_name)}</b><small>${escapeHtml(entry.evidence_type)} / ${escapeHtml(entry.id)}</small>${escapeHtml(entry.observation || entry.summary)}`;
+    facts.appendChild(item);
+  });
+
+  const memories = $("memory-list");
+  memories.replaceChildren();
+  (detail.recalled_memory_ids || []).forEach((memoryId) => {
+    const item = document.createElement("div");
+    item.className = "provenance-item";
+    item.textContent = memoryId;
+    memories.appendChild(item);
+  });
+
+  const runbooks = $("runbook-list");
+  runbooks.replaceChildren();
+  (detail.evidence || []).filter((entry) => entry.evidence_type === "runbook").flatMap((entry) => entry.payload.items || []).forEach((entry) => {
+    const item = document.createElement("div");
+    item.className = "provenance-item";
+    item.innerHTML = `<b>${escapeHtml(entry.title)}</b><small>${escapeHtml(entry.version)} / ${escapeHtml((entry.citations || []).join(", "))}</small>`;
+    runbooks.appendChild(item);
+  });
+  runbooks.dataset.knowledgeVersions = (detail.knowledge_versions || []).join(",");
+}
+
 function renderApproval(detail) {
   const panel = $("approval-content");
+  if (["pending", "running", "verifying"].includes(detail.status)) {
+    panel.innerHTML = `<div class="status-block"><strong>${escapeHtml(detail.status)}</strong><p class="muted">The worker is advancing the governed lifecycle. No action can bypass the safety gate.</p></div>`;
+    return;
+  }
+  if (detail.status === "needs_human") {
+    panel.innerHTML = `<div class="approval-card"><p class="section-code">NEEDS HUMAN</p><p>${escapeHtml(detail.needs_human_reason || detail.summary)}</p></div>`;
+    return;
+  }
   if (!detail.approval) {
     panel.innerHTML = `<div class="status-block"><strong>无需高风险处置</strong><p class="muted">本次调查以只读诊断结束，未执行暂停或回滚。</p></div>`;
     return;
@@ -182,13 +241,40 @@ async function decide(decision) {
 }
 
 async function readTrace(investigationId, lastEventId) {
-  const response = await fetch(`/api/v1/investigations/${investigationId}/events`, {
-    headers: headers({ "Last-Event-ID": String(lastEventId) }),
-  });
-  if (!response.ok) return;
-  const text = await response.text();
-  const ids = [...text.matchAll(/^id: (\d+)$/gm)].map((match) => Number(match[1]));
-  if (ids.length) sessionStorage.setItem(`trace:${investigationId}`, String(ids.at(-1)));
+  let cursor = lastEventId;
+  for (let reconnect = 0; reconnect < 5 && state.selected?.id === investigationId; reconnect += 1) {
+    try {
+      const response = await fetch(`/api/v1/investigations/${investigationId}/events`, {
+        headers: headers({ "Last-Event-ID": String(cursor) }),
+      });
+      if (!response.ok || !response.body) return;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop() || "";
+        for (const block of blocks) {
+          const id = Number(block.match(/^id: (\d+)$/m)?.[1] || 0);
+          if (id > cursor) {
+            cursor = id;
+            sessionStorage.setItem(`trace:${investigationId}`, String(cursor));
+            const detail = await api(`/api/v1/investigations/${investigationId}`);
+            renderInvestigation(detail);
+          }
+        }
+        if (done) break;
+      }
+      const detail = await api(`/api/v1/investigations/${investigationId}`);
+      renderInvestigation(detail);
+      if (["awaiting_approval", "needs_human", "completed", "failed"].includes(detail.status)) return;
+    } catch (error) {
+      if (reconnect === 4) toast(error.message);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500 * (reconnect + 1)));
+  }
 }
 
 $("login-form").addEventListener("submit", async (event) => {
