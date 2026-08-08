@@ -15,6 +15,7 @@ from app.experiment_store import (
     InvestigationEventRecord,
     InvestigationRecord,
     InvestigationStepRecord,
+    ModelDecisionRecord,
     OutboxEventRecord,
 )
 from app.investigation_agent import InvestigationAgent
@@ -138,6 +139,27 @@ class InvestigationService:
                                 "budget_remaining": step.budget_remaining,
                                 "batch_id": step.batch_id,
                             },
+                        )
+                    )
+                for decision in result.model_decisions:
+                    db.add(
+                        ModelDecisionRecord(
+                            id=f"{investigation_id}_decision_{decision.sequence}",
+                            investigation_id=investigation_id,
+                            decision_type=decision.decision_type,
+                            current_focus=decision.current_focus,
+                            reason_summary=decision.reason_summary,
+                            tool_name=decision.tool_name,
+                            tool_arguments=decision.tool_arguments,
+                            expected_signal=decision.expected_signal,
+                            supporting_evidence_ids=[
+                                evidence_ids[evidence_id]
+                                for evidence_id in decision.supporting_evidence_ids
+                            ],
+                            conflicting_evidence_ids=[
+                                evidence_ids[evidence_id]
+                                for evidence_id in decision.conflicting_evidence_ids
+                            ],
                         )
                     )
                 investigation.status = result.status

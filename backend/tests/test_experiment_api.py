@@ -132,8 +132,14 @@ async def test_required_llm_failure_persists_needs_human_without_fallback(tmp_pa
     assert response.json()["policy"] == "llm"
     assert response.json()["policy_used"] == "llm"
     assert response.json()["root_cause"] == ""
-    assert response.json()["steps"] == []
-    assert response.json()["evidence"] == []
+    assert [step["action"] for step in response.json()["steps"]] == [
+        "get_experiment_summary",
+        "check_sample_ratio",
+    ]
+    assert [item["id"].rsplit("_", 2)[-2:] for item in response.json()["evidence"]] == [
+        ["ev", "1"],
+        ["ev", "2"],
+    ]
 
 
 async def test_risky_diagnosis_is_persisted_and_requires_approval(tmp_path: Path) -> None:

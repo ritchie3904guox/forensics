@@ -42,6 +42,19 @@ class InvestigationStep:
 
 
 @dataclass(frozen=True)
+class InvestigationModelDecision:
+    sequence: int
+    decision_type: str
+    current_focus: str
+    reason_summary: str
+    tool_name: str = ""
+    tool_arguments: dict[str, Any] = field(default_factory=dict)
+    expected_signal: str = ""
+    supporting_evidence_ids: tuple[str, ...] = ()
+    conflicting_evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class InvestigationResult:
     status: str
     root_cause: str
@@ -56,6 +69,7 @@ class InvestigationResult:
     policy_used: str = "heuristic"
     degraded: bool = False
     degradation_reason: str = ""
+    model_decisions: tuple[InvestigationModelDecision, ...] = ()
 
 
 @dataclass

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections import deque
 from pathlib import Path
 
+from app.adaptive_orchestrator import FinalizerDecision, PlannerDecision, PlannerToolCall
 from app.agentic_rl import DiagnosticAction
 from app.experiment_domain import ScenarioType
 from app.model_backend import ModelStructureError, ModelTrace
-from app.policy_runtime import DeepSeekDiagnosticPolicy, LLMToolDecision, InvestigationPolicyRouter
+from app.policy_runtime import DeepSeekDiagnosticPolicy, InvestigationPolicyRouter
 from app.simulator import generate_scenario
 
 
@@ -30,55 +32,41 @@ def test_missing_iql_checkpoint_falls_back_with_auditable_metadata(tmp_path: Pat
     assert "checkpoint" in result.degradation_reason.lower()
 
 
-def test_iql_policy_drives_real_tool_trace_but_cannot_execute_guarded_action() -> None:
+def test_iql_policy_is_audibly_deferred_without_using_training_environment() -> None:
     scenario = generate_scenario(ScenarioType.ANDROID_PAYMENT_REGRESSION, seed=3601, split="test")
-    policy = ScriptedPolicy(
-        [
-            DiagnosticAction.GET_SUMMARY,
-            DiagnosticAction.CHECK_SAMPLE_RATIO,
-            DiagnosticAction.SLICE_METRICS,
-            DiagnosticAction.LIST_RELEASES,
-            DiagnosticAction.FINALIZE,
-        ]
-    )
-    router = InvestigationPolicyRouter(iql_policy=policy)
+    router = InvestigationPolicyRouter(iql_policy=ScriptedPolicy([DiagnosticAction.FINALIZE]))
 
     result = router.run("iql", scenario)
 
-    assert result.policy_used == "iql"
-    assert result.degraded is False
-    assert result.root_cause == "android_payment_regression"
-    assert result.status == "awaiting_approval"
+    assert result.policy_requested == "iql"
+    assert result.policy_used == "heuristic"
+    assert result.degraded is True
+    assert "step 12" in result.degradation_reason.lower()
     assert result.action_executed is False
-    assert [step.action for step in result.steps] == [
-        "get_experiment_summary",
-        "check_sample_ratio",
-        "slice_metrics",
-        "list_recent_releases",
-    ]
 
 
-def test_invalid_llm_decision_enters_needs_human_without_heuristic_fallback() -> None:
+def test_invalid_planner_decision_enters_needs_human_without_heuristic_fallback() -> None:
     scenario = generate_scenario(ScenarioType.INVENTORY_DEPLETION, seed=3602, split="test")
 
-    class InvalidLLMPolicy:
-        def select_action(self, state):
-            raise ValueError("Invalid structured decision")
+    class InvalidPlanner:
+        def plan(self, **kwargs):
+            raise ValueError("Invalid structured planner decision")
 
-    router = InvestigationPolicyRouter(llm_policy=InvalidLLMPolicy())
-    result = router.run("llm", scenario)
+        def finalize(self, **kwargs):
+            raise AssertionError("finalizer must not run")
+
+    result = InvestigationPolicyRouter(llm_policy=InvalidPlanner()).run("llm", scenario)
 
     assert result.status == "needs_human"
     assert result.root_cause == ""
     assert result.policy_requested == "llm"
     assert result.policy_used == "llm"
     assert result.degraded is True
-    assert result.steps == ()
-    assert result.evidence == ()
-    assert "invalid structured decision" in result.degradation_reason.lower()
+    assert [step.action for step in result.steps] == ["get_experiment_summary", "check_sample_ratio"]
+    assert "invalid structured planner decision" in result.degradation_reason.lower()
 
 
-def test_model_backend_structure_failure_enters_needs_human() -> None:
+def test_model_backend_structure_failure_enters_needs_human_after_preflight() -> None:
     scenario = generate_scenario(ScenarioType.INVENTORY_DEPLETION, seed=3604, split="test")
 
     class FailingBackend:
@@ -100,55 +88,91 @@ def test_model_backend_structure_failure_enters_needs_human() -> None:
     assert result.status == "needs_human"
     assert result.policy_used == "llm"
     assert result.root_cause == ""
+    assert [step.action for step in result.steps] == ["get_experiment_summary", "check_sample_ratio"]
     assert "structured validation" in result.degradation_reason.lower()
 
 
-def test_contextual_llm_policy_uses_evidence_and_dynamic_tool_arguments() -> None:
+def test_router_uses_adaptive_planner_arguments_and_finalizer_citations() -> None:
     scenario = generate_scenario(ScenarioType.ANDROID_PAYMENT_REGRESSION, seed=3603, split="test")
 
-    class ContextualLLMPolicy:
+    class AdaptivePolicy:
         def __init__(self) -> None:
             self.calls: list[dict] = []
-            self.actions = iter(
+            self.decisions = deque(
                 [
-                    LLMToolDecision(DiagnosticAction.GET_SUMMARY, {}, "Establish the anomaly magnitude."),
-                    LLMToolDecision(DiagnosticAction.CHECK_SAMPLE_RATIO, {}, "Exclude allocation bias."),
-                    LLMToolDecision(
-                        DiagnosticAction.SLICE_METRICS,
-                        {"dimension": "app_version"},
-                        "Check whether a version-specific regression explains the decline.",
+                    PlannerDecision(
+                        decision_type="call_tool",
+                        current_focus="Check version localization.",
+                        hypothesis_updates=[],
+                        tool_call=PlannerToolCall(
+                            name="slice_metrics",
+                            arguments={"dimension": "app_version"},
+                            expected_signal="A version-specific conversion gap.",
+                        ),
+                        reason_summary="Start with a version slice.",
                     ),
-                    LLMToolDecision(
-                        DiagnosticAction.SLICE_METRICS,
-                        {"dimension": "platform"},
-                        "The version slice was inconclusive, so localize by platform next.",
+                    PlannerDecision(
+                        decision_type="call_tool",
+                        current_focus="Check platform localization.",
+                        hypothesis_updates=[],
+                        tool_call=PlannerToolCall(
+                            name="slice_metrics",
+                            arguments={"dimension": "platform"},
+                            expected_signal="An Android-only conversion gap.",
+                        ),
+                        reason_summary="Repeat the tool with a different parameter.",
                     ),
-                    LLMToolDecision(
-                        DiagnosticAction.LIST_RELEASES,
-                        {"platform": "android", "hours": 12},
-                        "Compare the Android release timeline after finding a version signal.",
+                    PlannerDecision(
+                        decision_type="call_tool",
+                        current_focus="Correlate with releases.",
+                        hypothesis_updates=[],
+                        tool_call=PlannerToolCall(
+                            name="list_recent_releases",
+                            arguments={"platform": "android", "hours": 12},
+                            expected_signal="A release in the anomaly window.",
+                        ),
+                        reason_summary="Interleave correlation after segmentation.",
                     ),
-                    LLMToolDecision(DiagnosticAction.FINALIZE, {}, "Enough independent evidence was collected."),
+                    PlannerDecision(
+                        decision_type="finalize",
+                        current_focus="Synthesize cited evidence.",
+                        hypothesis_updates=[],
+                        reason_summary="Independent evidence is sufficient.",
+                    ),
                 ]
             )
 
-        def select_decision(self, **kwargs):
+        def plan(self, **kwargs):
             self.calls.append(kwargs)
-            return next(self.actions)
+            return self.decisions.popleft()
 
-    policy = ContextualLLMPolicy()
+        def finalize(self, **kwargs):
+            return FinalizerDecision(
+                root_cause_code="android_payment_regression",
+                conclusion="The Android loss aligns with a recent release.",
+                confidence=0.94,
+                supporting_evidence_ids=["ev_1", "ev_2", "ev_4", "ev_5"],
+                conflicting_evidence_ids=["ev_3"],
+                rejected_hypotheses=["version_slice_without_rows"],
+                recommended_action="rollback_release",
+                verification_plan="Verify Android recovery after approval.",
+            )
+
+    policy = AdaptivePolicy()
     result = InvestigationPolicyRouter(llm_policy=policy).run("llm", scenario)
 
-    assert result.policy_used == "llm"
     assert result.status == "awaiting_approval"
     assert result.steps[2].arguments == {"dimension": "app_version"}
     assert result.steps[3].arguments == {"dimension": "platform"}
-    assert result.steps[4].arguments == {"platform": "android", "hours": 12}
-    assert policy.calls[2]["evidence"]
-    assert "evidence_summary" in policy.calls[2]["context"]
+    assert result.steps[4].arguments == {"hours": 12, "platform": "android"}
+    assert policy.calls[0]["evidence"]
+    assert {tool["name"] for tool in policy.calls[0]["available_tools"]} >= {
+        "slice_metrics",
+        "list_recent_releases",
+    }
 
 
-def test_deepseek_policy_receives_evidence_context_and_validates_arguments() -> None:
+def test_deepseek_planner_receives_dynamic_tools_and_validates_contract() -> None:
     class FakeResponse:
         status_code = 200
         headers: dict[str, str] = {}
@@ -161,7 +185,12 @@ def test_deepseek_policy_receives_evidence_context_and_validates_arguments() -> 
                 "choices": [
                     {
                         "message": {
-                            "content": '{"action":"slice_metrics","arguments":{"dimension":"channel"},"reason":"Check whether traffic quality changed."}'
+                            "content": (
+                                '{"decision_type":"call_tool","current_focus":"Localize traffic quality",'
+                                '"hypothesis_updates":[],"tool_call":{"name":"slice_metrics",'
+                                '"arguments":{"dimension":"channel"},"expected_signal":"A channel gap"},'
+                                '"reason_summary":"Check whether traffic quality changed."}'
+                            )
                         }
                     }
                 ]
@@ -177,16 +206,18 @@ def test_deepseek_policy_receives_evidence_context_and_validates_arguments() -> 
 
     client = FakeClient()
     policy = DeepSeekDiagnosticPolicy(api_key="test-key", client=client)
-    decision = policy.select_decision(
-        state=(0.0,) * 12,
-        budget_remaining=10.5,
-        max_steps=10,
-        completed_steps=(),
+    decision = policy.plan(
+        agent_state={"reasoning_phase": "adaptive_investigation", "remaining_budget": 10.5},
+        available_tools=(
+            {"name": "slice_metrics", "input_schema": {"dimension": "platform|channel"}},
+        ),
         evidence=(),
-        context={"evidence_summary": "ev_1:metric: treatment conversion decreased"},
+        hypotheses=(),
+        recalled_memories=(),
     )
 
-    assert decision.action == DiagnosticAction.SLICE_METRICS
-    assert decision.arguments == {"dimension": "channel"}
+    assert decision.tool_call is not None
+    assert decision.tool_call.name == "slice_metrics"
+    assert decision.tool_call.arguments == {"dimension": "channel"}
     assert client.request is not None
-    assert "evidence_context" in client.request["messages"][1]["content"]
+    assert "available_tools" in client.request["messages"][1]["content"]
