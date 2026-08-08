@@ -100,14 +100,16 @@ Planner 输出“一个工具调用 + 假设更新 + 预期信号”。工具返
 
 工具注册表位于 `backend/app/experiment_tools.py` 和 `backend/app/tool_registry.py`。当前动作空间恰好是八个只读工具：
 
-1. `query_experiment_metrics`
-2. `run_statistical_test`
-3. `query_segment_metrics`
-4. `query_event_funnel`
-5. `query_logs`
-6. `query_traces`
-7. `query_deployment_metadata`
-8. `retrieve_runbook`
+1. `get_experiment_summary`
+2. `query_funnel_metrics`
+3. `check_sample_ratio`
+4. `slice_metrics`
+5. `list_recent_releases`
+6. `search_user_feedback`
+7. `check_business_events`
+8. `search_runbooks`
+
+`get_experiment_summary` 与 `check_sample_ratio` 是当前 LLM-first Orchestrator 的强制预检；其余工具是否可见取决于阶段、前置动作、权限、预算、重复策略和所需证据类型。`query_funnel_metrics` 已注册在 triage 阶段，但当前强制预检完成后，自适应循环只开放 segmentation/correlation 阶段，因此“已注册”不等同于“每轮可达”。
 
 注册项定义名称、说明、Pydantic 参数模型、成本、超时、阶段约束和执行函数。Orchestrator 只接受注册表生成的名称和 Schema，拒绝任意命令、未知参数、超预算调用和重复动作。
 

@@ -316,9 +316,9 @@ PRODUCTION_FIELDS = (
 )
 
 RUNTIME_TOOLS = (
-    "query_experiment_metrics", "run_statistical_test",
-    "query_segment_metrics", "query_event_funnel", "query_logs",
-    "query_traces", "query_deployment_metadata", "retrieve_runbook",
+    "get_experiment_summary", "query_funnel_metrics",
+    "check_sample_ratio", "slice_metrics", "list_recent_releases",
+    "search_user_feedback", "check_business_events", "search_runbooks",
 )
 
 def test_complete_learning_guide_covers_runtime_symbols_fields_and_tools() -> None:

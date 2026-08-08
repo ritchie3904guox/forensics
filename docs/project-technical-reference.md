@@ -77,14 +77,16 @@ Planner 不输出最终根因、审批决定或写操作。
 
 | 工具 | 主要用途 | 典型证据 |
 |---|---|---|
-| `query_experiment_metrics` | 查看总体实验指标 | control/treatment、变化量 |
-| `run_statistical_test` | 显著性、区间或 SRM 检验 | p 值、区间、样本比例 |
-| `query_segment_metrics` | 对平台、渠道等切片 | 分群效应与异质性 |
-| `query_event_funnel` | 定位漏斗断点 | 各阶段转化 |
-| `query_logs` | 检索结构化日志 | 错误码、时间窗、版本 |
-| `query_traces` | 观察调用链 | span、延迟、失败服务 |
-| `query_deployment_metadata` | 关联发布 | 版本、变更、发布时间 |
-| `retrieve_runbook` | 获取处置知识 | 文档版本与 citation |
+| `get_experiment_summary` | 读取实验总体及转化比较 | control/treatment、比较统计量 |
+| `query_funnel_metrics` | 读取对照与实验漏斗总量 | 五级漏斗计数、转化比较 |
+| `check_sample_ratio` | 执行 SRM 预检 | 分组占比、卡方、p 值、mismatch |
+| `slice_metrics` | 按允许维度切片 | platform/channel/region/app_version 分群漏斗 |
+| `list_recent_releases` | 查询限定时间窗发布 | 平台、版本、发布时间等发布事件 |
+| `search_user_feedback` | 查询合成用户反馈 | 不可信反馈文本 |
+| `check_business_events` | 查询业务与遥测事件 | allocation/telemetry/channel/inventory 信号 |
+| `search_runbooks` | 检索版本化处置知识 | 文档版本、片段、citation、混合检索分数 |
+
+强制预检实际调用 `get_experiment_summary` 和 `check_sample_ratio`。注册表是能力全集，不代表每项在当前自适应阶段都可调用；例如 `query_funnel_metrics` 属于 triage，而当前预检后的循环只解析 segmentation/correlation。
 
 工具执行器返回观察，不返回“根因已确认”。工具成本从预算扣除，调用签名进入历史，避免模型循环查询同一参数。
 

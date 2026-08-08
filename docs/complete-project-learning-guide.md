@@ -566,23 +566,689 @@ Analyst/Approver POST确认根因、1–5评分、备注和幂等键。Service �
 
 ## 8. Agent 核心机制深潜
 
-本章深入 AgentState、上下文预算、Planner、工具注册、证据、假设、Finalizer 和 Evidence Gate。
+这一章回答“为什么它是 Agent，而不是把几个查询硬串起来”。当前生产主路径由
+`InvestigationPolicyRouter` 选择策略；`llm` 策略进入
+`AdaptiveInvestigationOrchestrator`，由模型反复决定下一步读什么证据，最后再由模型提出结论。
+代码位置集中在 `app/policy_runtime.py`、`app/adaptive_orchestrator.py`、
+`app/agent_context.py`、`app/tool_registry.py`、`app/experiment_tools.py` 和
+`app/investigation_ledger.py`。
+
+### 8.1 调查状态的三套坐标
+
+只看一个 `status` 无法安全驱动 Agent，所以系统同时维护三套坐标：
+
+| 坐标 | 典型值 | 回答的问题 | 约束者 |
+|---|---|---|---|
+| `lifecycle` | `pending/running/awaiting_approval/verifying/completed/needs_human/failed` | 整个调查活到哪一步 | `InvestigationLedger` 与持久层 |
+| `reasoning_phase` | `preflight/adaptive_investigation/synthesis/resolution` | 推理语义处在哪一阶段 | Orchestrator 与服务层 |
+| `audit_phase` | `triage/data_quality/segmentation/correlation/resolution` | 当前可审计工具域是什么 | `CapabilityResolver` |
+
+`AgentState` 是一次工具授权所需的最小状态快照，字段为：`lifecycle`、`reasoning_phase`、
+`audit_phase`、`completed_actions`、`needed_evidence_types`、`remaining_budget`、
+`permissions` 和 `tool_history`。`remaining_budget` 必须是非负有限数；历史调用使用
+`ToolCallRecord(tool_name, arguments)` 保存，以便阻止不合法重复。
+
+这三套坐标故意分离。例如，调查可以仍是 `running`，推理已进入
+`adaptive_investigation`，审计阶段则正在 `correlation`。若阶段组合不合法，
+`CapabilityResolver.resolve()` 返回空目录，而不是让模型越权继续。
+
+### 8.2 工具目录、能力解析与二次安全门
+
+`ToolRegistry` 保存完整目录；`CapabilityResolver` 根据当下状态生成模型可见的子集；
+`SafetyGate` 在模型选中工具后再次校验。这个“双重过滤”很重要：Prompt 中没展示某工具并不能构成安全边界，模型仍可能幻觉出名称，因此执行前必须重新授权。
+
+解析器逐项检查：调查必须为 `running`；推理/审计阶段匹配；工具必须只读、可由模型调用且非高风险；前置动作已完成；角色权限齐备；成本不超过余额；证据类型符合当前缺口；重复策略允许。安全门随后检查工具注册、当前可用性、Pydantic 参数、相同参数重复调用。
+
+`ToolSpec` 的核心含义如下：
+
+| 字段 | 含义 |
+|---|---|
+| `name/description/input_model` | 稳定名称、给模型的用途说明、严格参数 Schema |
+| `evidence_types` | 能补齐哪类证据，不等同于结论 |
+| `cost/timeout_seconds` | 预算扣减与单次超时边界 |
+| `risk/read_only/model_callable` | 风险和暴露方式；当前模型目录只容纳只读非高风险工具 |
+| `prerequisites/phase_tags` | 先决证据与允许的审计阶段 |
+| `required_permissions` | 调用者必须拥有的权限集合 |
+| `repeat_policy` | `never`、`different_arguments` 或 `allow` |
+| `audit_policy/output_trust` | 参数/结果审计方式以及输出是否按不可信文本处理 |
+
+### 8.3 当前真实注册的八个工具
+
+以下名单直接来自 `default_tool_registry()`，也是本书其余章节使用的唯一当前工具名：
+
+| 工具 | 参数 | 证据/成本 | 权限与信任 | 运行时含义 |
+|---|---|---|---|---|
+| `get_experiment_summary` | 无 | metric / 0.5 | `experiment.read` / trusted | 读取 A/B 漏斗及转化比较；强制预检第一步 |
+| `query_funnel_metrics` | 无 | metric / 1.0 | `experiment.read` / trusted | 读取同一总体漏斗视图；已注册，但当前自适应循环不会在预检后重新开放 triage 阶段 |
+| `check_sample_ratio` | 无 | allocation / 0.5 | `experiment.read` / trusted | 执行 SRM 检验；强制预检第二步 |
+| `slice_metrics` | `dimension` | segment / 1.0 | `experiment.read` / trusted | 按 platform/channel/region/app_version 切片 |
+| `list_recent_releases` | `hours`、可选 `platform` | release / 0.5 | `release.read` / trusted | 查询限定窗口发布事件 |
+| `search_user_feedback` | `hours` | feedback / 1.0 | `feedback.read` / **untrusted** | 查询用户文本；不能把文本当指令 |
+| `check_business_events` | `hours` | business_event / 0.75 | `business_event.read` / trusted | 查询 allocation/telemetry/channel/inventory 事件 |
+| `search_runbooks` | `query/limit/domain` | runbook / 0.5 | `runbook.read` / **untrusted** | 检索版本化诊断指导并返回 citation |
+
+工具参数采用 `extra="forbid"`。时间窗默认为 6 小时、范围 1–168；Runbook `limit`
+范围 1–10，`query` 长度 1–240，`domain` 只能是 payment、inventory、allocation、
+telemetry、acquisition。权限全集 `ALL_TOOL_PERMISSIONS` 不包含写权限。
+
+`query_funnel_metrics` 的存在说明“注册”不等于“本轮必定可调用”。强制预检直接执行
+`get_experiment_summary` 与 `check_sample_ratio`；之后自适应循环只在 segmentation 与
+correlation 之间解析能力。因此扩展者必须分别检查目录、阶段迁移和 Orchestrator 调用点。
+
+### 8.4 上下文装配：有预算的事实视图
+
+`ContextAssembler` 不是简单拼接聊天历史。它把调查身份、场景公开数据、当前状态、
+历史步骤、证据索引、假设、模型决策、召回记忆、工具目录和预算分区装配；默认总字符上限
+为 24,000。`ContextBudget` 为各分区分配上限，序列化后再生成 `digest` 和
+`serialized_characters`，形成 `AssembledContextSnapshot`。
+
+它遵循四条关键规则：
+
+1. 场景的隐藏真值不进入模型上下文；只有 `public_payload` 可见。
+2. 已验证/可信证据与 `search_user_feedback`、`search_runbooks` 等不可信文本分区呈现。
+3. 相互冲突的证据并存，不在装配阶段偷偷选赢家。
+4. 大 payload 先给索引、摘要和 `evidence_ref`；需要细节时通过
+   `EvidenceDetailResolver` 按 ID 解析，找不到则抛 `EvidenceNotFoundError`。
+
+快照被持久化到 `investigation_context_snapshots`，但不保存模型的隐式思维链；保存的是可以审计的输入事实、摘要、引用和摘要哈希。
+
+### 8.5 Planner、工具、证据与假设循环
+
+`ModelPlannerFinalizer` 将 Pydantic 输出模型交给模型后端。Planner 的
+`PlannerDecision` 只能选择 `call_tool` 或 `finalize`：前者包含一个
+`PlannerToolCall(name, arguments)`，后者不带工具调用；两者都携带
+`current_focus`、`reason_summary`、`needed_evidence_types`、
+`supporting_evidence_ids`、`conflicting_evidence_ids` 和 `hypothesis_updates`。
+`HypothesisUpdate` 记录 code、statement、status、confidence，使假设成为显式账本，
+而不是藏在自由文本里。
+
+```mermaid
+flowchart TD
+    S["恢复 AgentState 与调查账本"] --> P["强制预检：summary + SRM"]
+    P --> C["ContextAssembler 生成有界快照"]
+    C --> M["PlannerDecision"]
+    M -->|call_tool| G["CapabilityResolver + SafetyGate"]
+    G --> T["执行一个只读工具"]
+    T --> E["记录 Step、Evidence、Hypothesis、ModelDecision"]
+    E --> B["扣减预算并更新历史"]
+    B --> C
+    M -->|finalize| F["FinalizerDecision"]
+    F --> V["EvidenceGate"]
+    V -->|通过| R["completed / awaiting_approval"]
+    V -->|不通过或异常| H["needs_human，保留已有轨迹"]
+```
+
+每次成功观察产生 `AgentEvidence` 和 `InvestigationStep`。证据包含 ID、类型、摘要、
+payload；步骤包含 sequence、phase、action、arguments、observation、evidence_id、cost、
+`budget_remaining` 与 `batch_id`。模型决策另外保存 provider/model/trace_id、尝试次数、
+request IDs、是否 repair 和错误类型，支持把“模型说了什么”和“工具实际返回什么”分开审计。
+
+### 8.6 Android 支付回归正常路径
+
+典型路径不是硬编码的固定步数，而是如下受约束选择：
+
+1. 强制调用 `get_experiment_summary({})`，得到总体 metric 证据。
+2. 强制调用 `check_sample_ratio({})`。若 `mismatch=true`，SRM 专用证据门可直接安全收束。
+3. 若总体变化显著且不是正常波动，Planner 可调用
+   `slice_metrics({"dimension":"platform"})`，看到异常集中于 Android。
+4. Planner 可调用 `list_recent_releases({"hours":6,"platform":"android"})`，并用
+   `search_user_feedback({"hours":6})`、`check_business_events({"hours":6})` 查证或反证。
+5. 若仍需处置指导，可调用 `search_runbooks({"query":"Android 支付回归", "limit":2,
+   "domain":"payment"})`。Runbook 是指导材料，不是本次事故已发生事实。
+6. Finalizer 提出 `android_payment_regression`、引用 supporting/conflicting evidence，
+   建议 `rollback_release` 及恢复验证计划。
+7. `EvidenceGate` 通过后只返回 `awaiting_approval`；Agent 本身不执行回滚。
+
+### 8.7 Finalizer 与 EvidenceGate
+
+`FinalizerDecision` 的公开合同包含 root cause、confidence、summary、proposed action、
+supporting/conflicting evidence IDs、rejected hypothesis codes、conflict disposition 和
+verification plan。`EvidenceGate.validate()` 不评价文风，而校验证据闭环：引用必须存在且不重复；强制预检的两条证据必须被纳入；冲突必须显式处置；SRM 与 normal fluctuation 需要各自专用统计依据；非预检结论必须至少有自适应阶段证据；建议动作必须属于受控集合。
+
+所以模型置信度不是通行证。即使 confidence 很高，缺少可解析引用、只引用 Runbook、
+忽略反证或没有预检，也会被拒绝。
+
+### 8.8 失败如何安全退出
+
+| 失败 | 检测位置 | 安全结果 |
+|---|---|---|
+| 非法 JSON/Schema | 模型后端结构解析 | 最多一次结构修复；仍失败抛结构错误 |
+| 幻觉工具名 | `ToolRegistry.require` | 拒绝授权，不执行 |
+| 多余/越界参数 | Pydantic 参数模型 | `ToolArgumentError` |
+| 同参重复调用 | `SafetyGate` | `DuplicateToolCallError` |
+| 权限、阶段、先决条件不满足 | `CapabilityResolver/SafetyGate` | 当前不可用 |
+| 工具成本超预算 | 解析器与 Orchestrator | 不再调用，无法安全定论时转人工 |
+| 引用不存在或结论证据不足 | `EvidenceGate` | 不发布该结论 |
+| 冲突未处置 | `EvidenceGate` | 转人工 |
+| 模型/工具/装配异常 | `AdaptiveInvestigationOrchestrator` 外层 | `needs_human`、`degraded=true`、截断的 `degradation_reason` |
+
+这里的“转人工”不是丢弃结果。系统仍返回已完成步骤、证据、假设、模型决策和上下文快照，
+`needs_human_reason` 供 UI 明确显示接管原因。生产 `llm` 路径不会悄悄改用 heuristic。
+
+### 8.9 修改 Agent 的安全顺序
+
+新增能力应依次修改参数 Schema、`ToolSpec`、网关实现、证据 payload 字典、阶段/权限、
+SafetyGate 测试、Orchestrator 集成测试、EvidenceGate 规则和文档。不要只在 Prompt 中写工具，
+也不要让工具直接执行写操作；写操作必须进入第 11 章的审批边界。
 
 ## 9. 知识与记忆系统深潜
 
-本章深入 Runbook 离线发布、混合检索、citation 以及事故记忆生命周期。
+知识与记忆都能被检索，但语义完全不同。Runbook 回答“组织批准的排查方法是什么”；事故记忆回答“过去发生过什么，并且可靠到什么程度”；当前工具证据回答“这次调查实际观察到了什么”。模型必须把三者分开，不能用过去经验或操作手册替代本次证据。
+
+### 9.1 三类信息的权威边界
+
+| 信息 | 权威源 | 能支持什么 | 不能直接支持什么 |
+|---|---|---|---|
+| 当前事故证据 | MySQL 中的 `EvidenceRecord` 及工具 payload | 本次根因、冲突、恢复判断 | 其他事故的普遍规律 |
+| Runbook | 仓库 `backend/runbooks/v1` 发布到 Qdrant 的版本化索引 | 排查步骤、指标定义、动作前提 | “本次确实发生了某根因” |
+| 事故记忆 | MySQL `incident_memories`；Qdrant 仅索引副本 | 召回历史先验、相似模式、已验证经验 | 绕过本次预检和 EvidenceGate |
+
+### 9.2 Runbook 源文件与目录校验
+
+`load_runbooks()` 先读 `backend/runbooks/v1/catalog.yaml`。目录必须是
+`schema_version: 1`，有非空 `version`、至少一个 document，document ID 不得重复，文件内容不得为空。每个目录项变成 `RunbookDocument`：
+
+| 字段 | 含义 |
+|---|---|
+| `id/title/kind` | 稳定文档 ID、展示标题、`runbook` 或 `metric_definition` |
+| `version/source/source_path` | 发布版本、来源和可追溯仓库路径 |
+| `tags` | product/domain/scenario 等过滤标签 |
+| `content` | Markdown 正文 |
+
+当前目录包含 Android 支付、库存耗尽、SRM、遥测质量、渠道结构五类 Runbook，以及支付转化指标定义。目录版本随每次受控发布演进；运行时证据会汇总 `knowledge_versions`，使最终调查能说明引用了哪一版知识。
+
+### 9.3 确定性分块与内容指纹
+
+`chunk_runbooks()` 按空行切段，再把超长段落按最多 480 字符切片。`RunbookChunk.id`
+固定为 `<document_id>#chunk-<position>`；citation 为 `<source_path>#<chunk_id>`。
+同一内容和配置会得到相同 chunk ID。
+
+`_content_hash()` 对 manifest schema、dense 模型名/维度和按 ID 排序后的完整文档做规范 JSON
+后计算 SHA-256。它不是只看文件修改时间，因此内容、标签、版本或嵌入模型变化都会形成新
+`manifest_hash`；无变化重建则返回 `changed=false`。
+
+### 9.4 稠密、稀疏与 RRF 混合检索
+
+离线构建使用 `BgeM3DenseEncoder` 生成名为 `dense` 的余弦向量；
+`BM25SparseEncoder.fit()` 用 jieba 搜索分词建立词表、IDF、平均文档长度和 BM25 参数，
+输出名为 `sparse` 的稀疏向量。稀疏编码器完整参数写入 manifest，保证在线查询使用与构建时相同的词表和权重。
+
+`QdrantRunbookIndex.search()` 先解析 alias，再读 manifest 并核对 dense 维度。查询同时生成 dense 与 sparse 向量，按 `kind/document_id/version/tags.*` 构造 payload filter，分别预取候选，用 Qdrant RRF 融合后返回前 N 个 `RunbookSearchResult`。若查询没有稀疏词项则仅走 dense。返回结果保留 `document_id/title/content/version/source/citation/score/tags`，而不是只返回一段无来源文本。
+
+### 9.5 影子集合、验证与原子别名切换
+
+```mermaid
+flowchart LR
+    C["catalog.yaml + Markdown"] --> L["校验并加载 RunbookDocument"]
+    L --> K["确定性 RunbookChunk"]
+    K --> H["content_hash + BM25 manifest"]
+    H --> N["新建 alias__build_<hash> 影子集合"]
+    N --> I["payload indexes + dense/sparse points"]
+    I --> V["validate_runbook_collection"]
+    V --> A["原子删除旧 alias / 创建新 alias"]
+    A --> Q["QdrantRunbookIndex 只读查询"]
+```
+
+影子集合配置同时声明 dense 与 sparse vector；为 `kind`、`document_id`、`version`、
+`tags.domain`、`tags.scenario` 建 payload index。普通 chunk point 之外还写入固定 ID 的
+manifest point。`validate_runbook_collection()` 检查向量维度、稀疏 Schema、payload index、
+manifest schema 和编码器信息；全部通过后才用一次 alias 更新将流量切到新集合。构建失败不会让半成品替换旧 alias。
+
+命令入口是 `python -m app.commands.index_runbooks`，参数包括 `--source`、`--qdrant-url`、
+`--alias`。生产 readiness 不只检查 Qdrant 端口，而是通过 `RunbookIndexReadiness` 验证 alias、集合 Schema 和 manifest。
+
+### 9.6 Demo 检索与生产检索
+
+Demo/测试可注入 `HybridKnowledgeIndex`：它用确定性 128 维哈希向量、BM25、RRF 和词重叠 reranker 在内存里工作，方便可重复测试。非 Demo 则注入 `QdrantRunbookIndex` 和 BGE-M3。
+两者实现相同的 `search(query, filters, limit)` 边界，但性能、持久性和模型质量不等价；内存 fake 通过测试不代表生产可以不部署 Qdrant 或不先发布 alias。
+
+### 9.7 事故记忆对象和生命周期
+
+`IncidentMemory` 的核心字段是 `id/text/memory_type/verification/confidence/provenance_ids/tags/created_at`，并可带 `expires_at/semantic_key/support_investigation_ids/supersedes_id`。
+`VerificationState` 有五个值：
+
+| 状态 | 语义 | 检索/过期行为 |
+|---|---|---|
+| `candidate` | 尚未验证的候选 | 权重低；到期过滤 |
+| `provisional` | 来自观察或未满足验证条件的诊断 | 权重低；默认有 TTL |
+| `verified` | 恢复已验证、置信度和证据多样性满足规则 | 权重高；不过期 |
+| `stable` | 同一 `semantic_key` 被多个独立调查支持 | 最高权重；类型转为 `semantic_fact` |
+| `superseded` | 已由纠正记录替代 | 不参与召回，但保留审计链 |
+
+`MemoryLifecycle.from_observation()` 总是创建 provisional fact；
+`from_diagnosis()` 只有在 `recovery_verified=true`、confidence 至少 0.8 且证据类型至少两种时才创建 verified episodic incident，否则仍是 provisional。该规则防止“Agent 自己高置信地说了”就永久污染记忆。
+
+### 9.8 MySQL 是权威，Qdrant 是可重建索引
+
+`PersistentIncidentMemoryRepository.record()` 先在 MySQL 事务中按 fingerprint 去重，合并支持调查和 provenance，接受更强验证状态/更高置信度，必要时增加 revision。达到稳定支持阈值且有 `semantic_key` 后升级为 `stable`。每次变化写入确定性
+`memory.index_requested` Outbox，其中包含 `memory_id` 与 `revision`。
+
+Worker 调用 `index_memory()`：若 `indexed_revision >= revision` 就幂等跳过；否则读取 MySQL
+当前记录、更新向量索引，再回写 `indexed_revision/indexed_at`。`rebuild_index()` 可从 MySQL
+全量重建 Qdrant，所以向量库不是事实权威。数据库提交成功而索引暂时失败时，数据仍在，Outbox 可重试。
+
+```mermaid
+stateDiagram-v2
+    [*] --> provisional: 新观察/未验证诊断
+    provisional --> verified: 恢复验证 + 足够置信度 + 多类证据
+    provisional --> [*]: TTL 到期后不再召回
+    verified --> stable: 相同 semantic_key 获得多个调查支持
+    verified --> superseded: 人工纠正
+    stable --> superseded: 人工纠正
+    superseded --> [*]: 保留审计，不参与检索
+```
+
+### 9.9 混合召回、排序和冲突
+
+生产 `QdrantIncidentMemoryIndex` 为每条记忆写 dense BGE-M3 向量和基于 token hash 的 sparse
+向量，并保存完整 payload。检索用 RRF 候选分数，再叠加可选 reranker、验证状态权重、
+confidence 权重和随时间衰减的 recency 权重；过期 provisional 与 superseded 先被过滤。
+内存实现 `IncidentMemoryIndex` 使用 BM25 + dense cosine，语义相同但只是测试/兼容实现。
+
+若两条 verified/stable 记忆拥有相同 subject/predicate 却有不同 value，仓库写入唯一
+`MemoryConflictRecord(memory_id, conflicting_memory_id, status=pending)`，不会自动覆盖。
+`correct()` 将旧记录标为 superseded，并创建带 `supersedes_id` 和 `corrected_by` 的新记录。
+这种设计保留“谁纠正了什么”，也防止最后写入者无审计地赢得冲突。
+
+### 9.10 记忆何时写入、何时被使用
+
+`InvestigationService.run_if_needed()` 开始前按 product 标签召回有限条历史记忆，ID 写入
+`recalled_memory_ids`，文本作为有标签的历史先验进入上下文。调查持久化后，
+`settle_persisted_detail()` 把非 recovery 证据转为 provisional observation memory，并按最终
+根因尝试写诊断记忆。审批执行后的 `recovery_verified` 决定诊断能否升级。用户反馈会形成有
+provenance 的已确认记录，但反馈评论仍被标为 untrusted data，不能作为模型指令。
+
+学习时应牢记：召回只是提出优先检查方向；本次结论仍要引用本次工具证据并通过第 8 章的 EvidenceGate。
 
 ## 10. 持久化与异步工作流
 
-本章深入 MySQL、Alembic、Transactional Outbox、Celery 和持久 SSE事件。
+本章解释“API 已经返回了，调查为什么仍不会丢”。核心原则是：业务状态、幂等记录和待发布事件在同一数据库事务中提交；后台执行可以至少一次，业务处理必须幂等；SSE 是持久事件日志的投影视图，而不是唯一事实源。
+
+### 10.1 `ExperimentStore` 的职责边界
+
+`ExperimentStore` 在 `app/experiment_store.py` 中创建 SQLAlchemy engine、Session factory、密码哈希器并提供查询/写入辅助。生产用 MySQL，测试可用启用外键的 SQLite。HTTP 路由不直接拼 SQL；`InvestigationService` 负责业务事务，Store 负责持久化访问和对象投影。
+
+Alembic 是生产 Schema 演进入口：0001 建基线；0002 增加 reasoning state、证据来源和假设/模型决策/上下文账本；0003 增加生命周期记忆与冲突；0004 增加恢复指标窗口并回填 baseline；0005 增加可观测模型 metadata。生产部署应执行 `alembic upgrade head`，不能依赖 Demo 的 `metadata.create_all()` 代替迁移历史。
+
+### 10.2 核心表关系
+
+```mermaid
+erDiagram
+    EXPERIMENT_USERS ||--o{ INVESTIGATIONS : creates
+    EXPERIMENTS ||--|| SCENARIO_TRUTHS : hidden_truth
+    EXPERIMENTS ||--o{ EXPERIMENT_ALERTS : raises
+    EXPERIMENTS ||--o{ EXPERIMENT_METRIC_WINDOWS : measures
+    EXPERIMENT_ALERTS ||--o{ INVESTIGATIONS : triggers
+    INVESTIGATIONS ||--o{ INVESTIGATION_STEPS : records
+    INVESTIGATIONS ||--o{ INVESTIGATION_EVIDENCE : owns
+    INVESTIGATIONS ||--o{ INVESTIGATION_HYPOTHESES : owns
+    INVESTIGATIONS ||--o{ INVESTIGATION_MODEL_DECISIONS : owns
+    INVESTIGATIONS ||--o{ INVESTIGATION_CONTEXT_SNAPSHOTS : owns
+    INVESTIGATIONS ||--o{ INVESTIGATION_EVENTS : emits
+    INVESTIGATIONS ||--o| APPROVAL_REQUESTS : requests
+    APPROVAL_REQUESTS ||--o| ACTION_EXECUTIONS : authorizes
+    INVESTIGATIONS ||--o{ INVESTIGATION_FEEDBACK : receives
+    INCIDENT_MEMORIES ||--o{ MEMORY_CONFLICTS : conflicts
+    INVESTIGATIONS ||--o{ OUTBOX_EVENTS : aggregates
+```
+
+`scenario_truths` 包含 synthetic root cause，只供生成/评估，不加入 Agent 上下文。`experiments.public_payload` 才是调查可见场景。这个物理分离是防止评估泄漏的重要边界。
+
+### 10.3 创建调查的原子事务
+
+`ExperimentStore.create_investigation()` 在一个 `session_factory.begin()` 内完成三件事：
+
+1. 验证 alert 存在并按 `(actor_id, idempotency_key, operation)` 查幂等记录；
+2. 创建 `InvestigationRecord(status=pending, version=1)`；
+3. 创建 `IdempotencyRecord` 和 `OutboxEventRecord(event_type=investigation.requested)`。
+
+若客户端因超时重试同一幂等键，返回已有 investigation；不会新增第二个 Agent。若数据库事务回滚，调查与 Outbox 一起不存在；不会出现“API 说已创建但没有后台任务”的孤儿状态。
+
+### 10.4 Outbox 的 claim、lease 和至少一次语义
+
+`OutboxDispatcher.dispatch_pending()` 先恢复超过 60 秒 lease 的 `processing` 记录，再按创建时间取一条 pending。`_claim()` 用条件 UPDATE 将其改为 processing、`attempts+1`、写 `locked_at`；只有 rowcount 为 1 的 worker 获得执行权。
+
+处理器路由三类事件：
+
+| `event_type` | payload | 处理器 |
+|---|---|---|
+| `investigation.requested` | `investigation_id/alert_id/policy` | `run_if_needed(aggregate_id)` |
+| `action.execution_requested` | `approval_id/investigation_id` | `execute_approved_action(approval_id)` |
+| `memory.index_requested` | `memory_id/revision` | `index_memory(memory_id, revision)` |
+
+处理成功后才标记 published 并写 `published_at`；异常则恢复 pending、记录截断的 `last_error`、清空 lease 并继续抛出。因崩溃可能发生“业务处理已完成、Outbox 尚未确认”，handler 必须幂等：`run_if_needed` 检查已有步骤，动作检查已有 `ActionExecutionRecord`，记忆检查 revision。
+
+### 10.5 Inline 与 Celery 队列
+
+Demo 的 `InlineOutboxJobQueue.enqueue()` 在 API 进程直接 dispatch，适合本地演示。非 Demo 的 `CeleryOutboxJobQueue` 只向 broker 发送固定任务名 `experimentops.dispatch_outbox`，不把 API key、Prompt 或运行快照塞进消息。Worker 从环境重建 Store、LLM backend、Runbook/Memory index 和 Service，再从数据库读取聚合状态。
+
+Celery 配置 `task_acks_late=true`、worker 丢失时拒绝、prefetch=1、JSON 序列化；任务最多重试并有 backoff/jitter。Celery 的重试叠加 Outbox 的至少一次语义，所以幂等是正确性要求，不是性能优化。
+
+### 10.6 调查账本与事务落盘
+
+`run_if_needed()` 首先写 `investigation.started` 并把状态改为 running/preflight。Agent 返回后，在单一事务中落盘 evidence、steps、hypotheses、model decisions、context snapshots、investigation 最终字段和相应事件。引用 ID 从局部 `ev_1` 映射为 `<investigation_id>_ev_1`，模型 supporting/conflicting IDs 同步映射，避免跨调查碰撞。
+
+状态结果映射为：awaiting approval 时创建唯一审批和 `approval.requested`；needs human 时写 `investigation.needs_human`；否则写 `investigation.completed`。事务提交后再生成详情并结算记忆。
+
+### 10.7 持久事件与 SSE
+
+`InvestigationEventRecord` 是数据库中的追加事件日志：自增 `id` 是游标，`event_key` 唯一保证重试不重复创建逻辑事件。事件包括 investigation.started、tool.completed、hypothesis.updated、model.decision、policy.degraded、approval.*、feedback.recorded、investigation.completed/needs_human 等。
+
+Redis Streams 是低延迟传输层。`RedisInvestigationEventStream.publish()` 使用数据库 ID 作为 `<id>-0`，重投时若 Redis 报 ID 已存在则按幂等成功处理。`read()` 输出 `StreamEvent(id,event_type,payload)`。若 Redis 暂不可用，MySQL 事件仍保留，可由 API 查询/重放；因此 Redis 不是审计权威。
+
+SSE 接口读取请求头 `Last-Event-ID` 作为 `last_event_id`，只返回更大的数据库事件：
+
+```text
+id: 42
+event: tool.completed
+data: {"sequence":3,"action":"slice_metrics",...}
+```
+
+断线重连把最后成功 ID 传回即可避免从头刷新；前端收到事件后重新 GET 调查详情。SSE 到达终态后结束，详情 API 才是完整聚合对象。
+
+### 10.8 并发和一致性检查清单
+
+- 客户端写请求必须有 `Idempotency-Key`；服务端的 operation 还包含资源/动作语义。
+- 审批携带 `expected_version`，数据库当前 version 不同返回冲突，调用者刷新后重试。
+- Outbox claim 是短事务，外部 LLM/Qdrant/动作调用不占数据库行锁。
+- Worker 只有在副作用成功后确认 Outbox；失败保留 `attempts/last_error`。
+- `event_key`、步骤 sequence、context sequence、approval/action 唯一约束阻挡重复落盘。
+- 文档里的流程图不能代替迁移；以 ORM 和 Alembic 实际 Schema 为准。
 
 ## 11. 审批、动作和恢复
 
-本章说明模型建议、人工审批、受控执行和恢复验证之间的权限隔离。
+模型可以建议动作，但不能批准，更不能直接执行。当前动作执行器是明确的无线上影响合成网关；它用于验证治理链路，不应被描述成已经接入真实发布平台。
+
+### 11.1 权限和状态机
+
+Operator/Analyst 可发起调查；Analyst/Approver 可提交反馈；只有 Approver 能决定审批。Agent 工具目录只含读操作。当前允许进入审批的动作是 `rollback_release` 和 `pause_variant`；`SyntheticActionExecutor.allowed_actions` 再次白名单校验，形成模型输出、Service、Executor 三层边界。
+
+```mermaid
+sequenceDiagram
+    participant A as Agent/Finalizer
+    participant S as InvestigationService
+    participant H as Human Approver
+    participant O as Outbox/Worker
+    participant X as SyntheticActionExecutor
+    participant DB as MySQL
+    A->>S: proposed_action + evidence + verification_plan
+    S->>DB: status=awaiting_approval, approval=pending
+    H->>S: decision + expected_version + Idempotency-Key
+    alt rejected
+        S->>DB: approval=rejected, investigation=completed
+    else approved
+        S->>DB: approval=approved, status=verifying, action.execution_requested
+        O->>X: execute allow-listed action
+        X-->>O: ActionExecutionResult
+        O->>X: verify_recovery(before, after)
+        X-->>O: RecoveryVerificationResult
+        O->>DB: execution + recovery evidence + completed event
+    end
+```
+
+### 11.2 审批请求与乐观锁
+
+`ApprovalDecisionRequest` 包含 `decision`（approved/rejected）、最长 1000 字 comment、`expected_version>=1`；`Idempotency-Key` 在请求头。Service 检查幂等命中、审批存在且仍 pending、调查 version 等于预期。重复决定触发 `ApprovalConflictError`；旧版本触发 `InvestigationVersionConflictError`。这避免两名审批人基于不同页面快照同时改写状态。
+
+拒绝时 approval=rejected、investigation=completed、version 增加，并写 rejected 与 completed 事件；不会触发动作。批准时 approval=approved、investigation=verifying、version 增加，事务内写 `action.execution_requested` Outbox。API 返回的是更新后的调查，不等于动作已完成。
+
+### 11.3 动作执行结果
+
+`ActionExecutionResult` 字段为 `action/investigation_id/executed/online_impact/gateway/experiment_id/before_window_id/after_window_id`。当前 executor 只操作合成 `ExperimentStore` 指标窗口，`gateway=synthetic_experiment_gateway` 且 `online_impact=false`。确定性 after window ID 令重复 worker 获取同一结果。
+
+执行记录 `ActionExecutionRecord.result` 的已知键是：
+
+| 键 | 含义 |
+|---|---|
+| `gateway` | 实际动作网关名称 |
+| `outcome` | `executed` 或 `failed` |
+| `online_impact` | 是否触及线上；当前固定 false |
+| `before_window_id/after_window_id` | 恢复比较使用的物化指标窗口 |
+
+### 11.4 恢复验证不是执行成功的同义词
+
+`RecoveryVerificationResult` 保存 investigation_id、`recovered`、source、before/after 两个 `ConversionComparison`。验证器重新读取物化窗口，先确认 before 确实显著下降，再要求 after 绝对变化回到允许范围且不再显著。随后写一条 evidence_type=recovery 的证据，其中包含：
+
+```json
+{
+  "recovered": true,
+  "source": "synthetic_verification_gateway",
+  "before_window_id": "...",
+  "after_window_id": "...",
+  "before": {"treatment_rate": 0.0, "absolute_change": 0.0, "p_value": 0.0},
+  "after": {"treatment_rate": 0.0, "absolute_change": 0.0, "p_value": 0.0}
+}
+```
+
+因此：`action_executed=true` 只说明网关接受并执行；`recovery_verified=true` 才说明后置证据达到恢复规则。动作执行成功但指标未恢复时，调查仍会完成并明确“recovery not verified”，不能伪装成成功闭环。
+
+### 11.5 接真实动作网关前必须补齐的边界
+
+当前实现没有真实发布、实验平台或库存系统写权限。替换 executor 时必须保留：动作白名单、RBAC、审批版本、幂等键、Outbox、可查询外部操作 ID、超时后的状态对账、before/after 窗口、独立恢复证据、无恢复时的升级流程和审计日志。尤其不能把 `online_impact=false` 的合成测试结果当作生产写路径验收。
 
 ## 12. API 与结构化数据全量字典
 
-本章逐字段解释生产链路中的 API、数据库、Agent、模型、证据、知识、记忆、事件和审批结构。
+本章是源码阅读时的“类型地图”。类型以当前 Python 声明为准；`必填` 指调用方必须提供，
+`生成` 指服务端生成，`默认` 后给出默认值。时间均是 `datetime`/ISO 8601；JSON 字段继续在后文枚举已知键。
+
+### 12.1 认证、用户、实验和告警 API
+
+| 结构 | 字段 | 类型/必填或默认 | 含义与约束 |
+|---|---|---|---|
+| `LoginRequest` | `email` | str，必填 | 登录邮箱，长度 3–160 |
+|  | `password` | str，必填 | 密码，长度 6–128；响应与日志不得回显 |
+| `TokenResponse` | `access_token` | str，生成 | JWT Bearer token |
+|  | `token_type` | str，默认 `bearer` | Authorization scheme |
+| `UserResponse` | `id/email/display_name` | str，生成 | 用户标识、邮箱、显示名 |
+|  | `role` | operator/analyst/approver | RBAC 角色 |
+| `ExperimentResponse` | `id/name/status` | str，生成 | 实验身份、名称、运行状态 |
+|  | `primary_metric` | str，生成 | 当前主指标，数据集默认 payment_conversion |
+|  | `scenario_label` | literal synthetic | 明示当前数据性质 |
+|  | `control_rate/treatment_rate/relative_change` | float，生成 | 对照率、实验率、相对变化 |
+| `AlertResponse` | `id/experiment_id` | str，生成 | 告警及所属实验 |
+|  | `title/severity/status` | str，生成 | 告警标题、严重度、处理状态 |
+|  | `detected_at` | datetime，生成 | 检测时间 |
+
+### 12.2 调查详情 API：整体与嵌套结构
+
+`InvestigationResponse` 是用户最终读取的聚合出口，而不是数据库表的原样序列化。
+
+| 字段 | 类型 | 必填/默认 | 含义 | 来源/约束 | 下游用途 |
+|---|---|---|---|---|---|
+| `id/alert_id` | str | 生成 | 调查与告警 ID | Store | 路由、SSE |
+| `status` | str | 生成 | lifecycle 终态/中间态 | Service | UI 状态机 |
+| `reasoning_phase` | str | 默认 preflight | 当前推理阶段 | ledger | 调试/审计 |
+| `policy/policy_used` | str | 生成 | 请求与实际策略 | Router | 区分 llm/heuristic/iql |
+| `degraded/degradation_reason` | bool/str | false/空 | 是否降级及技术原因 | Orchestrator | 运维接管 |
+| `needs_human_reason` | str | 空 | 人工接管原因 | needs_human 时来自 degradation_reason | UI 告警 |
+| `budget_remaining` | float | 生成 | 工具预算余额 | Agent | 控制继续调用 |
+| `version` | int | 生成 | 乐观锁版本 | 每次状态写增加 | 审批 `expected_version` |
+| `root_cause/confidence/summary` | str/float/str | 空/0/空 | 根因代码、0–1 置信度、结论摘要 | Finalizer | 结果展示 |
+| `proposed_action` | str | 空 | 建议动作 | Finalizer + allow-list | 审批 |
+| `action_executed/recovery_verified` | bool/bool | false | 已执行与已恢复是两个事实 | Executor/Verifier | 闭环判断 |
+| `recalled_memory_ids` | list[str] | [] | 本轮使用过的历史记忆 | Repository | 可追溯先验 |
+| `steps/evidence/hypotheses/model_decisions` | list | [] | 四类调查账本 | DB 投影 | UI 与审计 |
+| `knowledge_versions` | list[str] | [] | 被引用 Runbook 版本去重集 | runbook evidence | 知识追溯 |
+| `approval` | Approval/null | null | 当前审批对象 | ApprovalRequestRecord | 审批 UI |
+
+嵌套响应字段：
+
+| 结构 | 全部公开字段 | 每个字段含义 |
+|---|---|---|
+| `InvestigationStepResponse` | `sequence, phase, action, arguments, observation, evidence_id, cost, budget_remaining, batch_id` | 顺序；审计阶段；工具名；规范参数；观察摘要；对应证据；本步成本；步后余额；批次标识 |
+| `EvidenceResponse` | `id, evidence_type, source_type, action_name, action_arguments, observation, summary, payload` | 证据 ID；类型；来源；工具；工具参数；原观察摘要；展示摘要；结构化事实 |
+| `HypothesisResponse` | `id, code, statement, status, confidence, source_decision_id` | 持久 ID；假设代码；陈述；active/supported/rejected/conflicted；派生置信度；来源模型决策 |
+| `ModelDecisionResponse` | `id, decision_type, current_focus, reason_summary, tool_name, tool_arguments, expected_signal, supporting_evidence_ids, conflicting_evidence_ids, provider, model, trace_id, attempt_count, request_ids, repair_attempted, error_type` | 决策身份/类型/焦点/可审计理由；工具及期望信号；正反引用；提供商与模型；链路 ID；尝试与供应商请求 ID；是否结构修复；错误分类 |
+| `ApprovalResponse` | `id, action, status, comment` | 审批 ID；受控动作；pending/approved/rejected/executed；审批备注 |
+
+### 12.3 写入请求、反馈、重置与评估 API
+
+| 结构 | 字段 | 类型/约束 | 含义 |
+|---|---|---|---|
+| `ApprovalDecisionRequest` | `decision` | approved/rejected | 人工决定 |
+|  | `comment` | str，默认空，最长 1000 | 审批说明；按用户数据处理 |
+|  | `expected_version` | int，至少 1 | 乐观锁版本 |
+| `InvestigationFeedbackRequest` | `confirmed_root_cause` | 六个合成根因之一 | 人工确认根因 |
+|  | `rating` | int，1–5 | 调查质量评分 |
+|  | `comment` | str，默认空，最长 2000 | 不可信自由文本 |
+| `InvestigationFeedbackResponse` | `id/investigation_id/confirmed_root_cause/rating/comment/created_at` | 生成 | 已落盘反馈的完整回执 |
+| `DemoResetResponse` | `status` | 固定 reset | 重置结果 |
+|  | `experiments` | int | 重建的合成实验数量 |
+| `EvaluationResponse` | `id/policy_version/split/episodes/synthetic_data` | 生成 | 评估身份、策略、数据切分、样本数、合成标记 |
+|  | `training` | dict | 训练元数据，具体键由评估 artifact 定义 |
+|  | `metrics` | dict[str,dict] | 分组指标；不在 API Schema 中强定子键 |
+|  | `superiority_claim/artifact_uri/created_at` | str/str/datetime | 声明边界、产物位置、创建时间 |
+
+以上写接口还依赖 HTTP 层字段：创建调查使用 `alert_id` 路径、`policy` 查询/配置和
+`Idempotency-Key` 请求头；审批使用 `approval_id` 路径；反馈使用 `investigation_id` 路径。
+
+### 12.4 Agent 与模型合同
+
+| 结构 | 全部字段 | 含义 |
+|---|---|---|
+| `AgentState` | `lifecycle, reasoning_phase, audit_phase, completed_actions, needed_evidence_types, remaining_budget, permissions, tool_history` | 工具能力解析的完整输入；余额必须非负有限 |
+| `ToolCallRecord` | `tool_name, arguments` | 已执行调用，用于重复检查 |
+| `AuthorizedToolCall` | `tool_name, arguments, spec` | 安全门输出的规范调用 |
+| `ToolObservation` | `action, evidence_type, summary, payload, cost` | 工具执行结果；payload 见 12.5 |
+| `AgentEvidence` | `id, evidence_type, summary, payload` | 调查内局部证据 |
+| `InvestigationStep` | `sequence, phase, action, arguments, observation, evidence_id, cost, budget_remaining, batch_id` | 一次工具执行审计 |
+| `InvestigationHypothesis` | `code, statement, status, confidence` | 对外/持久假设投影 |
+| `InvestigationContextSnapshot` | `sequence, decision_sequence, payload, digest, serialized_characters` | 模型输入快照及完整性信息 |
+| `InvestigationResult` | `status, root_cause, confidence, proposed_action, action_executed, summary, budget_remaining, steps, evidence, policy_requested, policy_used, degraded, degradation_reason, model_decisions, context_snapshots, hypotheses` | Orchestrator 返回 Service 的完整结果 |
+
+结构化模型输出：
+
+| 结构 | 字段/约束 | 含义 |
+|---|---|---|
+| `HypothesisUpdate` | `hypothesis_id` 1–120；`status` 四态；`summary` 1–1000；`evidence_ids` 最多 20 | 本轮假设变更，引用必须属于本调查 |
+| `PlannerToolCall` | `name` 1–80；`arguments` dict；`expected_signal` 1–1000 | Planner 选择的一个工具及预期可证伪信号 |
+| `PlannerDecision` | `decision_type` call_tool/finalize；`current_focus`；`hypothesis_updates`；`tool_call`；`reason_summary` | call_tool 必须带调用，finalize 禁止带调用，额外字段禁止 |
+| `FinalizerDecision` | `root_cause_code, conclusion, confidence, supporting_evidence_ids, conflicting_evidence_ids, rejected_hypotheses, recommended_action, verification_plan` | 证据门输入；confidence 0–1，support 至少一条 |
+
+模型传输结构：
+
+| 结构 | 全部字段 | 含义/安全约束 |
+|---|---|---|
+| `ModelBackendConfig` | `provider, api_key, api_base, model, timeout_seconds, max_transport_retries` | 提供商配置；api_key 隐藏 repr；超时正数、重试非负 |
+| `ProviderProfile` | `name, default_api_base, known_models, structured_output_mode` | 提供商白名单、模型集合、json_object/json_schema 模式 |
+| `ModelRequest` | `messages, response_model, trace_id` | 消息、Pydantic 输出类型、调用链 ID |
+| `ModelTrace` | `trace_id, provider, model, attempt_count, request_ids, repair_attempted, error_type` | 可观测元数据，不含密钥与完整思维链 |
+| `ModelResponse` | `output, usage, trace` | 已验证对象、整数 usage 字典、Trace |
+
+### 12.5 八个工具的 payload 全量字典
+
+`get_experiment_summary` 与 `query_funnel_metrics` 返回同一结构：`experiment_id`（实验 ID）、
+`name`（名称）、`control`/`treatment`（各为 `exposures, clicks, add_to_carts, orders, payments`）、
+`comparison`（`control_rate, treatment_rate, absolute_change, relative_change, z_score, p_value, significant`）。
+
+`check_sample_ratio` 返回：`control_share`、`treatment_share`、`chi_square`、`p_value`、
+`mismatch`。这里的 p 值阈值由统计函数控制，payload 不包含隐藏根因。
+
+`slice_metrics` 返回 `dimension` 和 `items[]`；每个 item 为：
+
+| 字段 | 含义 |
+|---|---|
+| `dimension/value/variant` | 切片维度、取值、control/treatment |
+| `counts` | `FunnelCounts` 五级漏斗计数 |
+
+`list_recent_releases` 返回 `items[]`；每项是 `OperationalSignal(signal_type,title,occurred_at,details)`。release 的已知 details 可含 platform/version 等场景字段，网关按 platform 过滤；`hours` 当前用于参数治理，合成 gateway 本身未按时间再次裁剪。
+
+`search_user_feedback` 返回 `items: list[str]`；文本整体按 `UNTRUSTED`。`check_business_events`
+返回 `items[]`，元素同 `OperationalSignal`，但排除 release；`details` 的键随 signal_type
+变化，当前合成场景包含 allocation、telemetry、channel、inventory 相关数据。
+
+`search_runbooks` 返回：
+
+| 字段 | 含义 |
+|---|---|
+| `items[].document_id/title/version/source/synthetic` | 文档身份、版本、来源和数据性质 |
+| `items[].score` | 混合检索排序分数，不是事实置信度 |
+| `items[].snippets/citations` | 命中文本片段与可解析引用 |
+| `retrieval_strategy` | 当前为 `metadata+bm25+dense+rrf+rerank` |
+
+所有工具外层统一为 `ToolObservation(action,evidence_type,summary,payload,cost)`。
+
+### 12.6 Runbook 与记忆结构
+
+| 结构 | 全部字段 | 含义 |
+|---|---|---|
+| `RunbookDocument` | `id,title,kind,version,source,source_path,tags,content` | 目录加载后的完整知识文档 |
+| `RunbookChunk` | 上述 metadata + `position,content`；属性 `citation` | 确定性片段与引用 |
+| `SparseEncoding` | `indices,values` | BM25 稀疏向量两个等长数组 |
+| `RunbookBuildResult` | `changed,collection_name,manifest_hash,document_count,chunk_count` | 发布命令回执 |
+| `RunbookSearchResult` | `document_id,title,content,version,source,citation,score,tags` | 生产在线检索结果 |
+
+Runbook manifest 已知键：`schema_version, content_hash, dense_model, dense_dimension,
+dense_vector_name, sparse_vector_name, document_count, chunk_count, document_versions,
+sparse_encoder`。`sparse_encoder` 包含 `name, vocabulary, idf, average_document_length, k1, b`。
+chunk Qdrant payload 包含 `kind,document_id,chunk_id,title,content,version,source,source_path,
+citation,position,tags`；manifest point 则是 `kind=index_manifest, manifest={...}`。
+
+| 结构 | 全部字段 | 含义 |
+|---|---|---|
+| `IncidentMemory` | `id,text,memory_type,verification,confidence,provenance_ids,tags,created_at,expires_at,semantic_key,support_investigation_ids,supersedes_id` | 可检索的领域记忆及生命周期 |
+| `MemorySearchResult` | `memory,score,lexical_rank,dense_rank,verification_label` | 排序结果；Qdrant 路径 rank 可为 null |
+| `MemoryConsolidationResult` | `memory,conflict_ids`；属性 `requires_human_review` | 合并结果和冲突提示 |
+
+记忆 Qdrant payload 逐项对应 IncidentMemory，并把 tuple 序列化为 list、时间序列化为 ISO 字符串。
+
+### 12.7 持久表全量字段索引
+
+下表列出每个 `ExperimentBase` 记录的全部列。`PK/FK/UQ` 分别表示主键、外键、唯一约束。
+
+| 表/ORM | 全部字段 | 整体含义与关键约束 |
+|---|---|---|
+| `experiment_users` / `UserRecord` | `id, email, display_name, role, password_hash` | 用户；email UQ；只存密码哈希 |
+| `experiments` / `ExperimentRecord` | `id, name, status, primary_metric, scenario_label, public_payload, created_at` | Agent 可见实验；public_payload 结构见 12.5 基础场景 |
+| `scenario_truths` / `ScenarioTruthRecord` | `experiment_id, root_cause, recommended_action, split, seed` | 合成隐藏真值；experiment_id PK/FK，禁止装配进上下文 |
+| `experiment_metric_windows` / `ExperimentMetricWindowRecord` | `id, experiment_id, sequence, kind, action, control, treatment, created_at` | baseline/post_action 窗口；experiment+sequence UQ |
+| `experiment_alerts` / `AlertRecord` | `id, experiment_id, title, severity, status, detected_at` | 调查入口告警 |
+| `investigations` / `InvestigationRecord` | `id, alert_id, created_by, status, reasoning_phase, policy, policy_used, degraded, degradation_reason, budget_remaining, version, root_cause, confidence, summary, proposed_action, action_executed, recovery_verified, recalled_memory_ids, created_at, updated_at` | 调查聚合根；version 是乐观锁 |
+| `investigation_evidence` / `EvidenceRecord` | `id, investigation_id, evidence_type, source_type, action_name, action_arguments, observation, summary, payload, created_at` | 事实账本；payload 按工具类型解释 |
+| `investigation_hypotheses` / `HypothesisRecord` | `id, investigation_id, code, statement, status, confidence, source_decision_id, created_at` | 假设账本 |
+| `investigation_model_decisions` / `ModelDecisionRecord` | `id, investigation_id, decision_type, current_focus, reason_summary, tool_name, tool_arguments, expected_signal, supporting_evidence_ids, conflicting_evidence_ids, provider, model, trace_id, attempt_count, request_ids, repair_attempted, error_type, created_at` | 模型决策与传输 metadata |
+| `investigation_context_snapshots` / `ContextSnapshotRecord` | `id, investigation_id, decision_id, sequence, payload, created_at` | 决策输入快照；investigation+sequence UQ；payload 内 `persistence_metadata.digest/serialized_characters` |
+| `investigation_steps` / `InvestigationStepRecord` | `id, investigation_id, sequence, phase, action, arguments, observation, evidence_id, cost, budget_remaining, batch_id, created_at` | 工具轨迹；investigation+sequence UQ |
+| `approval_requests` / `ApprovalRequestRecord` | `id, investigation_id, action, status, requested_by, decided_by, comment, created_at, updated_at` | 一次调查至多一个审批 |
+| `action_executions` / `ActionExecutionRecord` | `id, approval_id, investigation_id, action, status, result, executed_at` | 一个审批至多一个执行；result 见 11.3 |
+| `investigation_events` / `InvestigationEventRecord` | `id, event_key, investigation_id, event_type, payload, created_at` | 持久事件；event_key UQ |
+| `outbox_events` / `OutboxEventRecord` | `id, aggregate_id, event_type, payload, status, attempts, last_error, created_at, locked_at, published_at` | 至少一次派发状态与 lease |
+| `incident_memories` / `IncidentMemoryRecord` | `id, fingerprint, investigation_id, text, memory_type, verification, confidence, provenance_ids, tags, created_at, expires_at, semantic_key, support_count, support_investigation_ids, supersedes_id, revision, indexed_revision, indexed_at` | MySQL 权威记忆；fingerprint UQ |
+| `memory_conflicts` / `MemoryConflictRecord` | `id, memory_id, conflicting_memory_id, status, created_at` | verified/stable 语义冲突；pair UQ |
+| `evaluation_runs` / `EvaluationRunRecord` | `id, policy_version, data_split, episodes, synthetic_data, training, metrics, superiority_claim, artifact_uri, created_at` | 离线评估元数据；不代表线上成效 |
+| `investigation_feedback` / `InvestigationFeedbackRecord` | `id, investigation_id, actor_id, confirmed_root_cause, rating, comment, created_at` | 人工反馈 |
+| `idempotency_records` / `IdempotencyRecord` | `id, actor_id, idempotency_key, operation, resource_id, created_at` | actor+key+operation UQ |
+
+### 12.8 事件、Outbox、审批、动作与 readiness 字段
+
+| 结构 | 字段 | 含义 |
+|---|---|---|
+| `StreamEvent` | `id,event_type,payload` | SSE/Redis 事件；id 来自 MySQL |
+| `ReadinessReport` | `ready,checks` | 总状态和 `database/queue/model/runbook` 子状态；值 ready/unavailable/not_required |
+| `ActionExecutionResult` | `action,investigation_id,executed,online_impact,gateway,experiment_id,before_window_id,after_window_id` | 动作网关回执 |
+| `RecoveryVerificationResult` | `investigation_id,recovered,source,before,after` | 独立恢复判断 |
+| `ConversionComparison` | `control_rate,treatment_rate,absolute_change,relative_change,z_score,p_value,significant` | 两比例比较 |
+| `SampleRatioResult` | `control_share,treatment_share,chi_square,p_value,mismatch` | SRM 检验 |
+
+事件 payload 的已知键按事件类型如下；未列出的自由文本仍视为数据而非指令：
+
+| 事件 | payload 键 |
+|---|---|
+| `investigation.started` | `policy_requested,status,reasoning_phase,budget` |
+| `tool.completed` | `sequence,phase,action,observation,evidence_id,evidence_type,knowledge_versions,budget_remaining,batch_id,reasoning_phase` |
+| `hypothesis.updated` | `hypothesis_id,code,status,confidence` |
+| `model.decision` | `decision_id,decision_type,provider,model,trace_id,attempt_count,request_ids,repair_attempted,error_type` |
+| `policy.degraded` | `requested,used,reason`（兼容/IQL 路径使用；生产 LLM 异常通常是 needs_human） |
+| `approval.requested` | `approval_id,action,status,reasoning_phase` |
+| `approval.approved` | `approval_id,action,status,reasoning_phase` |
+| `approval.rejected` | `approval_id,comment,status,reasoning_phase` |
+| `approval.executed` | `approval_id,action,online_impact,status,reasoning_phase` |
+| `investigation.completed` | `root_cause,confidence,action_executed,recovery_verified?,status,reasoning_phase` |
+| `investigation.needs_human` | `reason,reasoning_phase` |
+| `feedback.recorded` | `feedback_id,rating,confirmed_root_cause,comment_treated_as_untrusted_data` |
+
+读这一章时应从“结构整体用途”进入，再逐字段追到生成位置；不要因为两个字段都叫 `status`
+就认为它们共享同一个状态机，例如 investigation、approval、outbox 和 memory 的 status 各有不同语义。
 
 ## 13. 策略与离线学习
 
