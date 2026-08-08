@@ -198,6 +198,7 @@ git diff --check
 
 ## 文档
 
+- [完整项目学习指南](docs/complete-project-learning-guide.md)：从业务、数据链路到源码和字段字典的系统教材。
 - [系统架构](docs/architecture.md)
 - [技术学习资料](docs/project-technical-reference.md)
 - [用户手册](docs/user-manual.md)

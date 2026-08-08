@@ -5,6 +5,28 @@ from pathlib import Path
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
+LEARNING_GUIDE = "docs/complete-project-learning-guide.md"
+LEARNING_GUIDE_CHAPTERS = (
+    "## 1. 阅读指南",
+    "## 2. 项目整体描述",
+    "## 3. 生产价值与应用场景",
+    "## 4. 技术栈全景",
+    "## 5. 系统总体架构",
+    "## 6. 用户入口与前端页面",
+    "## 7. 一次调查的完整数据链路",
+    "## 8. Agent 核心机制深潜",
+    "## 9. 知识与记忆系统深潜",
+    "## 10. 持久化与异步工作流",
+    "## 11. 审批、动作和恢复",
+    "## 12. API 与结构化数据全量字典",
+    "## 13. 策略与离线学习",
+    "## 14. 可靠性、安全与可观测性",
+    "## 15. 测试体系",
+    "## 16. 部署、运行和调试导读",
+    "## 17. 扩展指南",
+    "## 18. 历史/未启用模块附录",
+    "## 19. 术语表与源码索引",
+)
 DOCUMENTS = (
     "README.md",
     "README.zh-CN.md",
@@ -15,11 +37,19 @@ DOCUMENTS = (
     "docs/development-history.md",
     "docs/server-deployment.md",
     "docs/single-vm-deployment.md",
+    LEARNING_GUIDE,
 )
 
 
 def read(path: str) -> str:
     return (REPOSITORY_ROOT / path).read_text(encoding="utf-8")
+
+
+def test_complete_learning_guide_has_all_chapters_in_order() -> None:
+    guide = read(LEARNING_GUIDE)
+    positions = [guide.index(chapter) for chapter in LEARNING_GUIDE_CHAPTERS]
+
+    assert positions == sorted(positions)
 
 
 def test_primary_documents_describe_the_llm_first_runtime_boundary() -> None:

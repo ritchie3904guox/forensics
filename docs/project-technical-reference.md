@@ -1,5 +1,7 @@
 # ExperimentOps Agent 技术学习与实现参考
 
+本文定位为日常速查。如果需要从业务入口、完整数据链路一路学习到源码机制和字段字典，请阅读[完整项目学习指南](complete-project-learning-guide.md)。
+
 本文用于理解代码、调试运行时和继续研究，不替代规范性设计。先读 [architecture.md](architecture.md)，再读 [LLM-first ADR](architecture-decisions/2026-08-08-llm-first-agent-boundaries.md)。
 
 ## 1. 建议学习顺序

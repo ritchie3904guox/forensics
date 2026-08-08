@@ -198,6 +198,7 @@ Real Qdrant and real model acceptance are opt-in because they require external s
 
 ## Documentation
 
+- [Complete project learning guide](docs/complete-project-learning-guide.md) — progressive business-to-source textbook with full runtime data dictionaries.
 - [Architecture](docs/architecture.md)
 - [Technical learning reference](docs/project-technical-reference.md)
 - [User manual](docs/user-manual.md)
