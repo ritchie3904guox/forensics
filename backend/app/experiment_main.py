@@ -35,10 +35,14 @@ from app.investigation_service import (
     InvestigationVersionConflictError,
 )
 from app.model_backend import ModelBackend, ModelBackendConfig
+from app.incident_memory import IncidentMemoryIndex, MemoryIndexBackend
+from app.knowledge_retrieval import deterministic_dense_encoder, overlap_reranker
+from app.memory_index import QdrantIncidentMemoryIndex
 from app.outbox import OutboxDispatcher
+from app.persistent_memory import PersistentIncidentMemoryRepository
 from app.policy_runtime import InvestigationPolicyRouter
 from app.readiness import ReadinessProbe, ReadinessReport
-from app.runbook_index import RunbookIndexReadiness, qdrant_client
+from app.runbook_index import BgeM3DenseEncoder, RunbookIndexReadiness, qdrant_client
 from app.observability import (
     APPROVAL_DECISIONS,
     INVESTIGATIONS,
@@ -74,6 +78,10 @@ def create_experiment_app(
     runbook_alias: str = "experimentops_runbooks",
     runbook_required: bool = False,
     runbook_dense_dimension: int = 1024,
+    memory_collection: str = "experimentops_memories",
+    memory_dense_model: str = "BAAI/bge-m3",
+    memory_dense_dimension: int = 1024,
+    memory_index: MemoryIndexBackend | None = None,
     auto_create_schema: bool | None = None,
     synthetic_seed_on_start: bool | None = None,
     readiness_probe: ReadinessProbeLike | None = None,
@@ -99,7 +107,34 @@ def create_experiment_app(
         llm_max_transport_retries=llm_max_transport_retries,
         model_backend=model_backend,
     )
-    investigation_service = InvestigationService(store, policy_router=policy_router)
+    resolved_memory_index = memory_index or (
+        IncidentMemoryIndex(
+            dense_encoder=deterministic_dense_encoder,
+            reranker=lambda prompt, memories: overlap_reranker(
+                prompt,
+                [item.text for item in memories],
+            ),
+        )
+        if demo_mode
+        else QdrantIncidentMemoryIndex(
+            client=qdrant_client(qdrant_url),
+            collection_name=memory_collection,
+            dense_encoder=BgeM3DenseEncoder(
+                model_name=memory_dense_model,
+                dimension=memory_dense_dimension,
+            ),
+            reranker=lambda prompt, memories: overlap_reranker(
+                prompt,
+                [item.text for item in memories],
+            ),
+        )
+    )
+    memory_repository = PersistentIncidentMemoryRepository(store, index=resolved_memory_index)
+    investigation_service = InvestigationService(
+        store,
+        memory_repository=memory_repository,
+        policy_router=policy_router,
+    )
     outbox_dispatcher = OutboxDispatcher(store, investigation_service)
     resolved_runbook_readiness = (
         RunbookIndexReadiness(
@@ -142,6 +177,7 @@ def create_experiment_app(
     app.state.demo_mode = demo_mode
     app.state.synthetic_seed_on_start = should_seed_synthetic_data
     app.state.outbox_dispatcher = outbox_dispatcher
+    app.state.memory_repository = memory_repository
     app.state.agent_policy = agent_policy
     app.state.readiness_probe = resolved_readiness_probe
     static_dir = static_directory or Path(__file__).parent / "static"

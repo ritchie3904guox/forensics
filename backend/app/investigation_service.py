@@ -470,6 +470,7 @@ class InvestigationService:
                     "subject": investigation_id,
                     "predicate": "root_cause",
                     "value": confirmed_root_cause,
+                    "semantic_key": f"root_cause:{confirmed_root_cause}",
                 },
                 created_at=memory_utc_now(),
             ),

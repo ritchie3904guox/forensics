@@ -35,6 +35,11 @@ class ExperimentOpsSettings(BaseModel):
     runbook_dense_dimension: int = int(
         os.getenv("RUNBOOK_DENSE_DIMENSION", os.getenv("EMBEDDING_DIMENSION", "1024"))
     )
+    memory_collection: str = os.getenv("MEMORY_COLLECTION", "experimentops_memories")
+    memory_dense_model: str = os.getenv("MEMORY_DENSE_MODEL", os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"))
+    memory_dense_dimension: int = int(
+        os.getenv("MEMORY_DENSE_DIMENSION", os.getenv("EMBEDDING_DIMENSION", "1024"))
+    )
     llm_required: bool = Field(default_factory=lambda: env_bool("LLM_REQUIRED", True))
     llm_provider: str = os.getenv("LLM_PROVIDER", "deepseek")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")

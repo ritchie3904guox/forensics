@@ -231,6 +231,13 @@ class IncidentMemoryRecord(ExperimentBase):
     tags: Mapped[dict[str, str]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    semantic_key: Mapped[str] = mapped_column(String(255), default="", index=True, nullable=False)
+    support_count: Mapped[int] = mapped_column(default=1, nullable=False)
+    support_investigation_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    supersedes_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    revision: Mapped[int] = mapped_column(default=1, nullable=False)
+    indexed_revision: Mapped[int] = mapped_column(default=0, nullable=False)
+    indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class MemoryConflictRecord(ExperimentBase):

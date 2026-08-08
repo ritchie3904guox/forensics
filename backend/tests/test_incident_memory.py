@@ -8,7 +8,7 @@ from app.incident_memory import IncidentMemory, IncidentMemoryIndex, MemoryLifec
 NOW = datetime(2026, 8, 4, tzinfo=timezone.utc)
 
 
-def test_objective_tool_fact_is_automatically_verified() -> None:
+def test_objective_tool_fact_starts_provisional_until_independent_support() -> None:
     memory = MemoryLifecycle(now=lambda: NOW).from_observation(
         text="Android 6.4.1 was released at 20:05 UTC.",
         evidence_type="release",
@@ -17,9 +17,9 @@ def test_objective_tool_fact_is_automatically_verified() -> None:
         tags={"platform": "android", "metric": "payment_conversion"},
     )
 
-    assert memory.verification == "verified"
-    assert memory.memory_type == "semantic_fact"
-    assert memory.expires_at is None
+    assert memory.verification == "provisional"
+    assert memory.memory_type == "provisional_fact"
+    assert memory.expires_at == NOW + timedelta(days=7)
 
 
 def test_recovery_promotes_diagnosis_but_unverified_hypothesis_expires() -> None:
@@ -43,7 +43,7 @@ def test_recovery_promotes_diagnosis_but_unverified_hypothesis_expires() -> None
 
     assert verified.verification == "verified"
     assert verified.memory_type == "episodic_incident"
-    assert candidate.verification == "candidate"
+    assert candidate.verification == "provisional"
     assert candidate.expires_at == NOW + timedelta(days=7)
 
 

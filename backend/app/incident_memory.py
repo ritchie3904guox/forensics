@@ -2,16 +2,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from math import sqrt
+from math import exp, sqrt
 import re
-from typing import Callable, Literal
+from typing import Callable, Literal, Protocol
 from uuid import uuid4
 
 import jieba
 from rank_bm25 import BM25Okapi
 
 
-VerificationState = Literal["candidate", "verified", "superseded"]
+VerificationState = Literal["candidate", "provisional", "verified", "stable", "superseded"]
 
 
 def utc_now() -> datetime:
@@ -29,6 +29,9 @@ class IncidentMemory:
     tags: dict[str, str]
     created_at: datetime
     expires_at: datetime | None = None
+    semantic_key: str = ""
+    support_investigation_ids: tuple[str, ...] = ()
+    supersedes_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,20 @@ class MemoryConsolidationResult:
         return bool(self.conflict_ids)
 
 
+class MemoryIndexBackend(Protocol):
+    def upsert(self, memory: IncidentMemory) -> None: ...
+
+    def rebuild(self, memories: list[IncidentMemory]) -> None: ...
+
+    def search(
+        self,
+        query: str,
+        *,
+        tags: dict[str, str] | None = None,
+        limit: int = 5,
+    ) -> list[MemorySearchResult]: ...
+
+
 class MemoryLifecycle:
     def __init__(self, *, now: Callable[[], datetime] = utc_now, candidate_ttl_days: int = 7):
         self.now = now
@@ -64,16 +81,14 @@ class MemoryLifecycle:
         provenance_ids: tuple[str, ...],
         tags: dict[str, str],
     ) -> IncidentMemory:
-        objective = evidence_type in {"metric", "allocation", "release", "business_event", "segment"}
-        verified = objective and confidence >= 0.8
         return self._memory(
             text=text,
-            memory_type="semantic_fact" if verified else "candidate_observation",
-            verification="verified" if verified else "candidate",
+            memory_type="provisional_fact",
+            verification="provisional",
             confidence=confidence,
             provenance_ids=provenance_ids,
             tags=tags,
-            expires=not verified,
+            expires=True,
         )
 
     def from_diagnosis(
@@ -89,8 +104,8 @@ class MemoryLifecycle:
         verified = recovery_verified and confidence >= 0.8 and len(evidence_types) >= 2
         return self._memory(
             text=text,
-            memory_type="episodic_incident" if verified else "candidate_hypothesis",
-            verification="verified" if verified else "candidate",
+            memory_type="episodic_incident" if verified else "provisional_incident",
+            verification="verified" if verified else "provisional",
             confidence=confidence,
             provenance_ids=provenance_ids,
             tags=tags,
@@ -119,6 +134,7 @@ class MemoryLifecycle:
             tags=dict(tags),
             created_at=created_at,
             expires_at=created_at + timedelta(days=self.candidate_ttl_days) if expires else None,
+            semantic_key=str(tags.get("semantic_key", "")),
         )
 
 
@@ -142,14 +158,24 @@ class IncidentMemoryIndex:
         dense_encoder: Callable[[str], list[float]],
         now: Callable[[], datetime] = utc_now,
         reranker: Callable[[str, list[IncidentMemory]], list[float]] | None = None,
+        recency_half_life_days: float = 30.0,
     ):
         self.dense_encoder = dense_encoder
         self.now = now
         self.reranker = reranker
+        if recency_half_life_days <= 0:
+            raise ValueError("Memory recency half-life must be positive")
+        self.recency_half_life_days = recency_half_life_days
         self._items: dict[str, IncidentMemory] = {}
 
     def add(self, memory: IncidentMemory) -> None:
         self._items[memory.id] = memory
+
+    def upsert(self, memory: IncidentMemory) -> None:
+        self.add(memory)
+
+    def rebuild(self, memories: list[IncidentMemory]) -> None:
+        self._items = {memory.id: memory for memory in memories}
 
     def consolidate(self, memory: IncidentMemory) -> MemoryConsolidationResult:
         normalized = " ".join(memory.text.lower().split())
@@ -177,8 +203,8 @@ class IncidentMemoryIndex:
         conflicts = tuple(
             existing.id
             for existing in self._items.values()
-            if memory.verification == "verified"
-            and existing.verification == "verified"
+            if memory.verification in {"verified", "stable"}
+            and existing.verification in {"verified", "stable"}
             and subject
             and predicate
             and existing.tags.get("subject") == subject
@@ -201,7 +227,11 @@ class IncidentMemoryIndex:
             memory
             for memory in self._items.values()
             if memory.verification != "superseded"
-            and not (memory.verification == "candidate" and memory.expires_at and memory.expires_at <= now)
+            and not (
+                memory.verification in {"candidate", "provisional"}
+                and memory.expires_at
+                and memory.expires_at <= now
+            )
             and all(memory.tags.get(key) == value for key, value in tags.items())
         ]
         if not candidates:
@@ -221,9 +251,24 @@ class IncidentMemoryIndex:
         rerank_scores = self.reranker(query, candidates) if self.reranker else [0.0] * len(candidates)
         scored: list[MemorySearchResult] = []
         for index, memory in enumerate(candidates):
-            verification_weight = 1.15 if memory.verification == "verified" else 0.65
+            verification_weight = {
+                "stable": 1.3,
+                "verified": 1.15,
+                "candidate": 0.65,
+                "provisional": 0.65,
+            }.get(memory.verification, 0.0)
             rrf = 1 / (60 + lexical_ranks[index]) + 1 / (60 + dense_ranks[index])
-            score = verification_weight * (rrf + 0.05 * rerank_scores[index]) * (0.7 + 0.3 * memory.confidence)
+            created_at = memory.created_at
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            age_days = max(0.0, (now - created_at).total_seconds() / 86_400)
+            recency_weight = 0.7 + 0.3 * exp(-age_days / self.recency_half_life_days)
+            score = (
+                verification_weight
+                * (rrf + 0.05 * rerank_scores[index])
+                * (0.7 + 0.3 * memory.confidence)
+                * recency_weight
+            )
             scored.append(
                 MemorySearchResult(
                     memory=memory,

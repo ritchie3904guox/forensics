@@ -24,13 +24,15 @@ class OutboxDispatcher:
 
     def dispatch_pending(self, *, aggregate_id: str | None = None, limit: int = 20) -> int:
         self.recover_stale_claims()
-        with self.store.session_factory() as db:
-            query = select(OutboxEventRecord.id).where(OutboxEventRecord.status == "pending")
-            if aggregate_id is not None:
-                query = query.where(OutboxEventRecord.aggregate_id == aggregate_id)
-            event_ids = list(db.scalars(query.order_by(OutboxEventRecord.created_at).limit(limit)))
         published = 0
-        for event_id in event_ids:
+        while published < limit:
+            with self.store.session_factory() as db:
+                query = select(OutboxEventRecord.id).where(OutboxEventRecord.status == "pending")
+                if aggregate_id is not None:
+                    query = query.where(OutboxEventRecord.aggregate_id == aggregate_id)
+                event_id = db.scalar(query.order_by(OutboxEventRecord.created_at).limit(1))
+            if event_id is None:
+                break
             event = self._claim(event_id)
             if event is None:
                 continue
@@ -91,5 +93,11 @@ class OutboxDispatcher:
             return
         if event.event_type == "action.execution_requested":
             self.investigation_service.execute_approved_action(str(event.payload["approval_id"]))
+            return
+        if event.event_type == "memory.index_requested":
+            self.investigation_service.memory_repository.index_memory(
+                str(event.payload["memory_id"]),
+                revision=int(event.payload["revision"]),
+            )
             return
         raise ValueError(f"No outbox handler registered for {event.event_type}")

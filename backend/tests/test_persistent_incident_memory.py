@@ -54,7 +54,7 @@ def alert_for_root_cause(app, root_cause: str) -> str:
         )
 
 
-async def test_investigation_automatically_settles_objective_facts_and_candidate_diagnosis(tmp_path: Path) -> None:
+async def test_investigation_automatically_settles_provisional_facts_and_diagnosis(tmp_path: Path) -> None:
     app = make_app(tmp_path)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -70,8 +70,8 @@ async def test_investigation_automatically_settles_objective_facts_and_candidate
                 )
             )
 
-    assert any(item.memory_type == "semantic_fact" and item.verification == "verified" for item in records)
-    assert any(item.memory_type == "candidate_hypothesis" and item.verification == "candidate" for item in records)
+    assert any(item.memory_type == "provisional_fact" and item.verification == "provisional" for item in records)
+    assert any(item.memory_type == "provisional_incident" and item.verification == "provisional" for item in records)
 
 
 async def test_later_investigation_retrieves_prior_memory_without_human_confirmation(tmp_path: Path) -> None:
