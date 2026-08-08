@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from app.adaptive_orchestrator import (
     AdaptiveInvestigationOrchestrator,
     ModelPlannerFinalizer,
     PlannerFinalizer,
 )
-from app.agentic_rl import DiagnosticAction, IQLPolicy
+from app.agentic_rl import DiagnosticAction, IQLPlannerFinalizer, IQLPolicy
 from app.experiment_data import ExperimentData
 from app.investigation_agent import InvestigationAgent, InvestigationResult
 from app.model_backend import (
@@ -17,10 +17,6 @@ from app.model_backend import (
     ModelBackendConfig,
     OpenAICompatibleBackend,
 )
-
-
-class DiagnosticPolicy(Protocol):
-    def select_action(self, state: tuple[float, ...]) -> DiagnosticAction: ...
 
 
 @dataclass(frozen=True)
@@ -70,7 +66,7 @@ class InvestigationPolicyRouter:
         self,
         *,
         iql_checkpoint: Path | None = None,
-        iql_policy: DiagnosticPolicy | None = None,
+        iql_policy: IQLPolicy | None = None,
         llm_policy: PlannerFinalizer | None = None,
         llm_api_key: str = "",
         llm_api_base: str = "https://api.deepseek.com",
@@ -144,9 +140,15 @@ class InvestigationPolicyRouter:
                 if self.iql_checkpoint is None or not self.iql_checkpoint.exists():
                     raise FileNotFoundError("IQL checkpoint is not available")
                 self.iql_policy = IQLPolicy.load(self.iql_checkpoint)
-            raise RuntimeError(
-                "IQL policy requires the Step 12 adaptive runtime alignment; the training environment is not a runtime dependency"
+            planner_finalizer = IQLPlannerFinalizer(self.iql_policy)
+            result = AdaptiveInvestigationOrchestrator(
+                planner_finalizer,
+                knowledge_index=self.knowledge_index,
+            ).run(
+                scenario,
+                recalled_memories=recalled_memories,
             )
+            return replace(result, policy_requested="iql", policy_used="iql")
         except Exception as exc:
             fallback = InvestigationAgent(knowledge_index=self.knowledge_index).run(
                 scenario,

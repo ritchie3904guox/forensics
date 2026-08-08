@@ -365,11 +365,12 @@ class AdaptiveInvestigationOrchestrator:
                     model_decisions.append(
                         self._finalizer_audit(finalizer, len(model_decisions) + 1, self._model_metadata())
                     )
-                    status = (
-                        "awaiting_approval"
-                        if finalizer.recommended_action in _APPROVAL_REQUIRED_ACTIONS
-                        else "completed"
-                    )
+                    if finalizer.recommended_action in _APPROVAL_REQUIRED_ACTIONS:
+                        status = "awaiting_approval"
+                    elif finalizer.root_cause_code == "needs_human_analysis":
+                        status = "needs_human"
+                    else:
+                        status = "completed"
                     return InvestigationResult(
                         status=status,
                         root_cause=finalizer.root_cause_code,
@@ -652,20 +653,21 @@ class AdaptiveInvestigationOrchestrator:
         steps: list[InvestigationStep],
         history: list[ToolCallRecord],
     ) -> dict[str, Any]:
-        state = self._agent_state(
-            reasoning_phase,
-            InvestigationAuditPhase.RESOLUTION,
-            budget,
-            steps,
-            history,
+        audit_phases = (
+            [InvestigationAuditPhase.SEGMENTATION.value, InvestigationAuditPhase.CORRELATION.value]
+            if reasoning_phase == InvestigationReasoningPhase.ADAPTIVE_INVESTIGATION
+            else [InvestigationAuditPhase.RESOLUTION.value]
         )
         return {
-            "lifecycle": state.lifecycle.value,
-            "reasoning_phase": state.reasoning_phase.value,
-            "completed_actions": sorted(state.completed_actions),
-            "remaining_budget": state.remaining_budget,
+            "lifecycle": InvestigationLifecycle.RUNNING.value,
+            "reasoning_phase": reasoning_phase.value,
+            "audit_phases": audit_phases,
+            "completed_actions": sorted(step.action for step in steps),
+            "needed_evidence_types": [],
+            "remaining_budget": budget,
+            "permissions": sorted(ALL_TOOL_PERMISSIONS),
             "tool_history": [
                 {"tool_name": record.tool_name, "arguments": dict(record.arguments)}
-                for record in state.tool_history
+                for record in history
             ],
         }

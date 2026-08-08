@@ -3,20 +3,14 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 
+import torch
+
 from app.adaptive_orchestrator import FinalizerDecision, PlannerDecision, PlannerToolCall
-from app.agentic_rl import DiagnosticAction
+from app.agentic_rl import DiagnosticAction, IQLPolicy
 from app.experiment_domain import ScenarioType
 from app.model_backend import ModelStructureError, ModelTrace
 from app.policy_runtime import DeepSeekDiagnosticPolicy, InvestigationPolicyRouter
 from app.simulator import generate_scenario
-
-
-class ScriptedPolicy:
-    def __init__(self, actions: list[DiagnosticAction]):
-        self.actions = iter(actions)
-
-    def select_action(self, state):
-        return next(self.actions)
 
 
 def test_missing_iql_checkpoint_falls_back_with_auditable_metadata(tmp_path: Path) -> None:
@@ -32,16 +26,27 @@ def test_missing_iql_checkpoint_falls_back_with_auditable_metadata(tmp_path: Pat
     assert "checkpoint" in result.degradation_reason.lower()
 
 
-def test_iql_policy_is_audibly_deferred_without_using_training_environment() -> None:
+def test_iql_runtime_policy_runs_without_importing_training_environment() -> None:
     scenario = generate_scenario(ScenarioType.ANDROID_PAYMENT_REGRESSION, seed=3601, split="test")
-    router = InvestigationPolicyRouter(iql_policy=ScriptedPolicy([DiagnosticAction.FINALIZE]))
+    policy = IQLPolicy(hidden_dimension=8)
+    with torch.no_grad():
+        for parameter in policy.actor.parameters():
+            parameter.zero_()
+        policy.actor.network[-1].bias[DiagnosticAction.SLICE_METRICS.value] = 100.0
+    router = InvestigationPolicyRouter(iql_policy=policy)
 
     result = router.run("iql", scenario)
 
     assert result.policy_requested == "iql"
-    assert result.policy_used == "heuristic"
-    assert result.degraded is True
-    assert "step 12" in result.degradation_reason.lower()
+    assert result.policy_used == "iql"
+    assert result.status == "needs_human"
+    assert result.root_cause == "needs_human_analysis"
+    assert result.degraded is False
+    assert result.steps[:2][0].action == "get_experiment_summary"
+    assert result.steps[:2][1].action == "check_sample_ratio"
+    runtime_state = result.context_snapshots[0].payload["agent_state"]
+    assert runtime_state["audit_phases"] == ["segmentation", "correlation"]
+    assert "experiment.read" in runtime_state["permissions"]
     assert result.action_executed is False
 
 
