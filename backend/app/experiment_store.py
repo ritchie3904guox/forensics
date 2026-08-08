@@ -11,8 +11,8 @@ from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, Uniqu
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
+from app.experiment_data import FunnelCounts, MaterializedExperimentData, MetricWindow
 from app.experiment_statistics import compare_conversion_rates
-from app.simulator import generate_scenario_suite
 
 
 def utc_now() -> datetime:
@@ -53,6 +53,20 @@ class ScenarioTruthRecord(ExperimentBase):
     recommended_action: Mapped[str] = mapped_column(String(80))
     split: Mapped[str] = mapped_column(String(24))
     seed: Mapped[int] = mapped_column()
+
+
+class ExperimentMetricWindowRecord(ExperimentBase):
+    __tablename__ = "experiment_metric_windows"
+    __table_args__ = (UniqueConstraint("experiment_id", "sequence", name="uq_experiment_metric_window_sequence"),)
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    experiment_id: Mapped[str] = mapped_column(ForeignKey("experiments.id", ondelete="CASCADE"), index=True)
+    sequence: Mapped[int] = mapped_column(nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    action: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    control: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    treatment: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class AlertRecord(ExperimentBase):
@@ -348,6 +362,7 @@ class ExperimentStore:
                 OutboxEventRecord,
                 InvestigationRecord,
                 AlertRecord,
+                ExperimentMetricWindowRecord,
                 ScenarioTruthRecord,
                 ExperimentRecord,
                 UserRecord,
@@ -357,6 +372,8 @@ class ExperimentStore:
         return 6
 
     def _add_synthetic_dataset(self, db: Session) -> None:
+        from app.simulator import generate_scenario_suite
+
         password = self.password_hash.hash("demo123")
         for role in ("operator", "analyst", "approver"):
             db.add(
@@ -376,6 +393,30 @@ class ExperimentStore:
                     name=scenario.name,
                     status="running",
                     public_payload=scenario.public_payload(),
+                )
+            )
+            db.flush()
+            db.add(
+                ExperimentMetricWindowRecord(
+                    id=f"window_{scenario.id}_baseline",
+                    experiment_id=scenario.id,
+                    sequence=0,
+                    kind="baseline",
+                    action="",
+                    control={
+                        "exposures": scenario.control.exposures,
+                        "clicks": scenario.control.clicks,
+                        "add_to_carts": scenario.control.add_to_carts,
+                        "orders": scenario.control.orders,
+                        "payments": scenario.control.payments,
+                    },
+                    treatment={
+                        "exposures": scenario.treatment.exposures,
+                        "clicks": scenario.treatment.clicks,
+                        "add_to_carts": scenario.treatment.add_to_carts,
+                        "orders": scenario.treatment.orders,
+                        "payments": scenario.treatment.payments,
+                    },
                 )
             )
         db.flush()
@@ -592,6 +633,94 @@ class ExperimentStore:
             if row is None:
                 raise LookupError("Investigation not found")
             return row.experiment_id, row.seed, row.split, row.root_cause
+
+    def experiment_id_for_investigation(self, investigation_id: str) -> str:
+        with self.session_factory() as db:
+            experiment_id = db.scalar(
+                select(AlertRecord.experiment_id)
+                .join(InvestigationRecord, InvestigationRecord.alert_id == AlertRecord.id)
+                .where(InvestigationRecord.id == investigation_id)
+            )
+            if experiment_id is None:
+                raise LookupError("Investigation not found")
+            return experiment_id
+
+    def experiment_data_for_investigation(self, investigation_id: str) -> MaterializedExperimentData:
+        with self.session_factory() as db:
+            row = db.execute(
+                select(ExperimentRecord.id, ExperimentRecord.name, ExperimentRecord.public_payload)
+                .join(AlertRecord, AlertRecord.experiment_id == ExperimentRecord.id)
+                .join(InvestigationRecord, InvestigationRecord.alert_id == AlertRecord.id)
+                .where(InvestigationRecord.id == investigation_id)
+            ).one_or_none()
+            if row is None:
+                raise LookupError("Investigation not found")
+            return MaterializedExperimentData.from_payload(row.id, row.name, row.public_payload)
+
+    @staticmethod
+    def _metric_window(record: ExperimentMetricWindowRecord) -> MetricWindow:
+        return MetricWindow(
+            id=record.id,
+            experiment_id=record.experiment_id,
+            sequence=record.sequence,
+            kind=record.kind,
+            action=record.action,
+            control=FunnelCounts(**record.control),
+            treatment=FunnelCounts(**record.treatment),
+        )
+
+    def metric_window(self, window_id: str) -> MetricWindow:
+        with self.session_factory() as db:
+            record = db.get(ExperimentMetricWindowRecord, window_id)
+            if record is None:
+                raise LookupError("Metric window not found")
+            return self._metric_window(record)
+
+    def simulate_action(self, investigation_id: str, action: str) -> tuple[MetricWindow, MetricWindow]:
+        """Apply an action to public synthetic state and materialize the next metric window."""
+        experiment_id = self.experiment_id_for_investigation(investigation_id)
+        with self.session_factory.begin() as db:
+            experiment = db.get(ExperimentRecord, experiment_id)
+            if experiment is None:
+                raise LookupError("Experiment not found")
+            before_record = db.scalar(
+                select(ExperimentMetricWindowRecord)
+                .where(ExperimentMetricWindowRecord.experiment_id == experiment_id)
+                .order_by(ExperimentMetricWindowRecord.sequence.desc())
+                .limit(1)
+            )
+            if before_record is None:
+                raise LookupError("Baseline metric window not found")
+
+            signal_types = {item["signal_type"] for item in experiment.public_payload.get("signals", ())}
+            action_signal = {
+                "rollback_release": "release",
+                "pause_variant": "inventory",
+            }
+            treatment = dict(before_record.treatment)
+            if action_signal.get(action) in signal_types:
+                control_rate = before_record.control["payments"] / before_record.control["exposures"]
+                treatment["payments"] = round(treatment["exposures"] * control_rate)
+
+            public_payload = dict(experiment.public_payload)
+            public_payload["treatment"] = treatment
+            experiment.public_payload = public_payload
+
+            sequence = before_record.sequence + 1
+            after_record = ExperimentMetricWindowRecord(
+                id=f"window_{uuid4().hex[:24]}",
+                experiment_id=experiment_id,
+                sequence=sequence,
+                kind="post_action",
+                action=action,
+                control=dict(before_record.control),
+                treatment=treatment,
+            )
+            db.add(after_record)
+            db.flush()
+            before = self._metric_window(before_record)
+            after = self._metric_window(after_record)
+        return before, after
 
     def has_investigation_steps(self, investigation_id: str) -> bool:
         with self.session_factory() as db:

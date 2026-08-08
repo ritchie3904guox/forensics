@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.experiment_domain import SyntheticScenario
+from app.experiment_data import ExperimentData
 from app.experiment_tools import ScenarioGateway, ToolObservation, execute_tool
 from app.tool_registry import InvestigationAuditPhase, default_tool_registry
 
@@ -110,7 +110,7 @@ class InvestigationAgent:
 
     def run(
         self,
-        scenario: SyntheticScenario,
+        scenario: ExperimentData,
         *,
         recalled_memories: tuple[tuple[str, str], ...] = (),
     ) -> InvestigationResult:

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any
+
+from app.experiment_data import DimensionSlice, FunnelCounts, OperationalSignal
 
 
 class ScenarioType(StrEnum):
@@ -12,35 +14,6 @@ class ScenarioType(StrEnum):
     CHANNEL_MIX_SHIFT = "channel_mix_shift"
     TELEMETRY_LOSS = "telemetry_loss"
     INVENTORY_DEPLETION = "inventory_depletion"
-
-
-@dataclass(frozen=True)
-class FunnelCounts:
-    exposures: int
-    clicks: int
-    add_to_carts: int
-    orders: int
-    payments: int
-
-    @property
-    def payment_rate(self) -> float:
-        return self.payments / self.exposures if self.exposures else 0.0
-
-
-@dataclass(frozen=True)
-class DimensionSlice:
-    dimension: str
-    value: str
-    variant: str
-    counts: FunnelCounts
-
-
-@dataclass(frozen=True)
-class OperationalSignal:
-    signal_type: str
-    title: str
-    occurred_at: str
-    details: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -65,4 +38,5 @@ class SyntheticScenario:
         payload.pop("scenario_type")
         payload.pop("seed")
         payload.pop("split")
+        payload.pop("recommended_action")
         return payload

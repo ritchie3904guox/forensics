@@ -6,7 +6,7 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.agent_context import AssembledContextSnapshot, ContextAssembler
-from app.experiment_domain import SyntheticScenario
+from app.experiment_data import ExperimentData
 from app.experiment_tools import ScenarioGateway, ToolObservation, execute_tool
 from app.investigation_agent import (
     AgentEvidence,
@@ -242,7 +242,7 @@ class AdaptiveInvestigationOrchestrator:
 
     def run(
         self,
-        scenario: SyntheticScenario,
+        scenario: ExperimentData,
         *,
         recalled_memories: tuple[tuple[str, str], ...] = (),
     ) -> InvestigationResult:

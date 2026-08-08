@@ -5,7 +5,6 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.action_executor import SyntheticActionExecutor
-from app.experiment_domain import ScenarioType
 from app.experiment_store import (
     ActionExecutionRecord,
     ApprovalRequestRecord,
@@ -23,7 +22,6 @@ from app.investigation_agent import InvestigationAgent
 from app.incident_memory import IncidentMemory, utc_now as memory_utc_now
 from app.persistent_memory import PersistentIncidentMemoryRepository
 from app.policy_runtime import InvestigationPolicyRouter
-from app.simulator import generate_scenario
 
 
 class ApprovalConflictError(RuntimeError):
@@ -45,7 +43,7 @@ class InvestigationService:
         policy_router: InvestigationPolicyRouter | None = None,
     ):
         self.store = store
-        self.action_executor = action_executor or SyntheticActionExecutor()
+        self.action_executor = action_executor or SyntheticActionExecutor(store)
         self.memory_repository = memory_repository or PersistentIncidentMemoryRepository(store)
         self.policy_router = policy_router or InvestigationPolicyRouter()
 
@@ -53,14 +51,12 @@ class InvestigationService:
         if self.store.has_investigation_steps(investigation_id):
             detail = self.store.investigation_detail(investigation_id)
             assert detail is not None
-            experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+            experiment_id = self.store.experiment_id_for_investigation(investigation_id)
             self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
             return detail
 
-        experiment_id, seed, split, root_cause = self.store.scenario_identity_for_investigation(investigation_id)
-        scenario = generate_scenario(ScenarioType(root_cause), seed=seed, split=split)
-        if scenario.id != experiment_id:
-            raise RuntimeError("Synthetic scenario identity mismatch")
+        experiment_id = self.store.experiment_id_for_investigation(investigation_id)
+        experiment_data = self.store.experiment_data_for_investigation(investigation_id)
         recalled = self.memory_repository.search(
             "ExperimentOps checkout conversion anomaly diagnosis",
             tags={"product": "experimentops"},
@@ -71,7 +67,7 @@ class InvestigationService:
             requested_policy = db.get(InvestigationRecord, investigation_id).policy
         result = self.policy_router.run(
             requested_policy,
-            scenario,
+            experiment_data,
             recalled_memories=recalled_memories,
         )
 
@@ -340,7 +336,7 @@ class InvestigationService:
 
         detail = self.store.investigation_detail(investigation_id)
         assert detail is not None
-        experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+        experiment_id = self.store.experiment_id_for_investigation(investigation_id)
         self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
         return detail
 
@@ -356,7 +352,7 @@ class InvestigationService:
             if existing is not None:
                 detail = self.store.investigation_detail(investigation_id)
                 assert detail is not None
-                experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+                experiment_id = self.store.experiment_id_for_investigation(investigation_id)
                 self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
                 return detail
             if approval.status != "approved":
@@ -384,6 +380,8 @@ class InvestigationService:
                             "gateway": execution.gateway,
                             "outcome": "executed" if execution.executed else "failed",
                             "online_impact": execution.online_impact,
+                            "before_window_id": execution.before_window_id,
+                            "after_window_id": execution.after_window_id,
                         },
                     )
                 )
@@ -392,15 +390,35 @@ class InvestigationService:
                         id=f"{investigation.id}_recovery",
                         investigation_id=investigation.id,
                         evidence_type="recovery",
-                        summary="Synthetic post-action metrics returned to the expected range.",
-                        payload={"recovered": verification.recovered, "source": verification.source},
+                        summary=(
+                            "Synthetic post-action metrics returned to the expected range."
+                            if verification.recovered
+                            else "Synthetic post-action metrics did not demonstrate recovery."
+                        ),
+                        payload={
+                            "recovered": verification.recovered,
+                            "source": verification.source,
+                            "before_window_id": execution.before_window_id,
+                            "after_window_id": execution.after_window_id,
+                            "before": {
+                                "treatment_rate": verification.before.treatment_rate,
+                                "absolute_change": verification.before.absolute_change,
+                                "p_value": verification.before.p_value,
+                            },
+                            "after": {
+                                "treatment_rate": verification.after.treatment_rate,
+                                "absolute_change": verification.after.absolute_change,
+                                "p_value": verification.after.p_value,
+                            },
+                        },
                     )
                 )
                 approval.status = "executed"
                 investigation.action_executed = True
                 investigation.recovery_verified = verification.recovered
                 investigation.status = "completed"
-                investigation.summary = f"{investigation.summary} Recovery was verified after approved simulation."
+                outcome = "verified" if verification.recovered else "not verified"
+                investigation.summary = f"{investigation.summary} Recovery was {outcome} after approved simulation."
                 investigation.version += 1
                 db.add(
                     InvestigationEventRecord(
@@ -430,7 +448,7 @@ class InvestigationService:
 
         detail = self.store.investigation_detail(investigation_id)
         assert detail is not None
-        experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+        experiment_id = self.store.experiment_id_for_investigation(investigation_id)
         self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
         return detail
 
@@ -452,7 +470,7 @@ class InvestigationService:
             comment=comment,
             idempotency_key=idempotency_key,
         )
-        experiment_id, _, _, _ = self.store.scenario_identity_for_investigation(investigation_id)
+        experiment_id = self.store.experiment_id_for_investigation(investigation_id)
         self.memory_repository.record(
             IncidentMemory(
                 id=f"memory_{feedback.id}",

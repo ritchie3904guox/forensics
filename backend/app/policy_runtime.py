@@ -10,7 +10,7 @@ from app.adaptive_orchestrator import (
     PlannerFinalizer,
 )
 from app.agentic_rl import DiagnosticAction, IQLPolicy
-from app.experiment_domain import SyntheticScenario
+from app.experiment_data import ExperimentData
 from app.investigation_agent import InvestigationAgent, InvestigationResult
 from app.model_backend import (
     ModelBackend,
@@ -94,7 +94,7 @@ class InvestigationPolicyRouter:
     def run(
         self,
         requested_policy: str,
-        scenario: SyntheticScenario,
+        scenario: ExperimentData,
         *,
         recalled_memories: tuple[tuple[str, str], ...] = (),
     ) -> InvestigationResult:
@@ -124,7 +124,7 @@ class InvestigationPolicyRouter:
 
     def _run_iql_compatibility_path(
         self,
-        scenario: SyntheticScenario,
+        scenario: ExperimentData,
         recalled_memories: tuple[tuple[str, str], ...],
     ) -> InvestigationResult:
         try:

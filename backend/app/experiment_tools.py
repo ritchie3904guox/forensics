@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from app.experiment_domain import SyntheticScenario
+from app.experiment_data import ExperimentData
 from app.knowledge_retrieval import HybridKnowledgeIndex, build_default_knowledge_index
 from app.experiment_statistics import compare_conversion_rates, sample_ratio_test
 from app.tool_registry import ToolSpec, default_tool_registry, tool_catalog
@@ -22,7 +22,7 @@ _SPECS = tool_catalog()
 
 
 class ScenarioGateway:
-    def __init__(self, scenario: SyntheticScenario, knowledge_index: HybridKnowledgeIndex | None = None):
+    def __init__(self, scenario: ExperimentData, knowledge_index: HybridKnowledgeIndex | None = None):
         self.scenario = scenario
         self.knowledge_index = knowledge_index or build_default_knowledge_index()
 
