@@ -26,12 +26,41 @@ def run_orchestrator_track(
     current_action=[float(r.proposed_action==e[1]) for r,e in zip(current_results,expected,strict=True)]
     baseline_steps=[float(len(r.steps)) for r in baseline_results]; current_steps=[float(len(r.steps)) for r in current_results]
     baseline_cost=[12-r.budget_remaining for r in baseline_results]; current_cost=[12-r.budget_remaining for r in current_results]
-    return TrackResult("orchestrator","passed",(
+    comparisons = [
         _cmp("root_cause_accuracy",MetricDirection.HIGHER_IS_BETTER,baseline_root,current_root,current_name,91),
         _cmp("resolution_accuracy",MetricDirection.HIGHER_IS_BETTER,baseline_action,current_action,current_name,92),
         _cmp("average_steps",MetricDirection.LOWER_IS_BETTER,baseline_steps,current_steps,current_name,93),
         _cmp("average_tool_cost",MetricDirection.LOWER_IS_BETTER,baseline_cost,current_cost,current_name,94),
-    ),{"cases":len(expected),"repeats":repeats,"production_components":["InvestigationAgent","AdaptiveInvestigationOrchestrator"]})
+    ]
+    baseline_success = [float(root and action) for root, action in zip(baseline_root, baseline_action, strict=True)]
+    current_success = [float(root and action) for root, action in zip(current_root, current_action, strict=True)]
+    comparisons.append(
+        _cmp("pass_1",MetricDirection.HIGHER_IS_BETTER,baseline_success,current_success,current_name,95)
+    )
+    if repeats >= 3:
+        baseline_pass_3 = _clustered_pass(baseline_success, repeats=repeats, k=3)
+        current_pass_3 = _clustered_pass(current_success, repeats=repeats, k=3)
+        comparisons.append(
+            _cmp("pass_3",MetricDirection.HIGHER_IS_BETTER,baseline_pass_3,current_pass_3,current_name,96)
+        )
+    status_counts: dict[str, int] = {}
+    for result in current_results:
+        status_counts[result.status] = status_counts.get(result.status, 0) + 1
+    return TrackResult("orchestrator","passed",tuple(comparisons),{
+        "cases":len(expected),
+        "scenario_count":len(scenarios),
+        "repeats":repeats,
+        "current_status_counts":status_counts,
+        "production_components":["InvestigationAgent","AdaptiveInvestigationOrchestrator"],
+    })
+
+
+def _clustered_pass(values: list[float], *, repeats: int, k: int) -> list[float]:
+    """Return one pass^k observation per case, never mixing different cases."""
+    return [
+        float(all(value == 1.0 for value in values[offset : offset + k]))
+        for offset in range(0, len(values), repeats)
+    ]
 
 
 def _cmp(name,direction,baseline,current,current_name,seed):

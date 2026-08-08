@@ -43,6 +43,8 @@ MODEL_FILES = [
 WEIGHT_FILES = [
     "model.safetensors",
     "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model.bin.index.json",
 ]
 CORE_MODEL_FILES = ["config.json", "tokenizer_config.json"]
 TOKENIZER_FILES = ["tokenizer.json", "sentencepiece.bpe.model", "spiece.model", "vocab.txt"]
@@ -73,6 +75,13 @@ def local_model_path(repo_id: str, root: Path) -> Path:
 def ensure_model_snapshot(repo_id: str, root: Path) -> str:
     if snapshot_download is None:
         raise RuntimeError("huggingface_hub is required for local embedding models")
+    supplied_path = Path(repo_id)
+    if supplied_path.is_dir() and (
+        all((supplied_path / name).exists() for name in CORE_MODEL_FILES)
+        and any((supplied_path / name).exists() for name in TOKENIZER_FILES)
+        and any((supplied_path / name).exists() for name in WEIGHT_FILES)
+    ):
+        return str(supplied_path)
     target = local_model_path(repo_id, root)
     weights = [target / name for name in WEIGHT_FILES]
     if (

@@ -6,7 +6,21 @@ os.environ["EMBEDDING_PROVIDER"] = "stub"
 os.environ["LLM_PROVIDER"] = "stub"
 os.environ["LLM_API_KEY"] = ""
 
-from app.vector_store import effective_model_max_length, searchable_chunks
+from app.vector_store import WEIGHT_FILES, effective_model_max_length, ensure_model_snapshot, searchable_chunks
+
+
+def test_model_snapshot_accepts_transformers_pytorch_weights() -> None:
+    assert "model.safetensors" in WEIGHT_FILES
+    assert "pytorch_model.bin" in WEIGHT_FILES
+
+
+def test_model_snapshot_accepts_complete_supplied_local_directory(tmp_path) -> None:
+    model_dir = tmp_path / "downloaded-model"
+    model_dir.mkdir()
+    for name in ("config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"):
+        (model_dir / name).write_text("fixture", encoding="utf-8")
+
+    assert ensure_model_snapshot(str(model_dir), tmp_path / "unused-cache") == str(model_dir)
 
 
 def test_effective_model_max_length_caps_to_model_limit() -> None:

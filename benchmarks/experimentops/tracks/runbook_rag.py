@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 from qdrant_client import QdrantClient
 
 from app.runbook_index import QdrantRunbookIndex, RunbookIndexBuilder, load_runbooks
@@ -26,17 +29,43 @@ class BenchmarkDenseEncoder:
         ]
 
 
-def run_runbook_rag_track() -> TrackResult:
-    client = QdrantClient(":memory:")
-    encoder = BenchmarkDenseEncoder()
+class LiveBgeM3Encoder:
+    def __init__(self, *, model_name: str, dimension: int, model_dir: Path, device: str):
+        self.model_name = model_name
+        self.dimension = dimension
+        self.model_dir = model_dir
+        self.device = device
+        self._embedder: Any | None = None
+
+    def encode(self, texts: list[str]) -> list[list[float]]:
+        if self._embedder is None:
+            from app.vector_store import BgeM3Embedder
+
+            self._embedder = BgeM3Embedder(
+                model_name=self.model_name,
+                model_dir=self.model_dir,
+                device=self.device,
+            )
+        return self._embedder.encode(texts)
+
+
+def run_runbook_rag_track(
+    *,
+    client: QdrantClient | None = None,
+    encoder: Any | None = None,
+    alias: str = "benchmark_runbooks",
+    validate_payload_indexes: bool = False,
+) -> TrackResult:
+    client = client or QdrantClient(":memory:")
+    encoder = encoder or BenchmarkDenseEncoder()
     documents = load_runbooks()
     RunbookIndexBuilder(
         client=client,
-        alias="benchmark_runbooks",
+        alias=alias,
         dense_encoder=encoder,
-        validate_payload_indexes=False,
+        validate_payload_indexes=validate_payload_indexes,
     ).build(documents)
-    index = QdrantRunbookIndex(client=client, alias="benchmark_runbooks", dense_encoder=encoder)
+    index = QdrantRunbookIndex(client=client, alias=alias, dense_encoder=encoder)
     queries = (
         ("Android 支付发布异常", "runbook_android_payment"),
         ("促销库存耗尽", "runbook_inventory"),
