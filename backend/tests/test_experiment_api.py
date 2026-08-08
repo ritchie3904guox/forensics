@@ -156,6 +156,9 @@ async def test_risky_diagnosis_is_persisted_and_requires_approval(tmp_path: Path
                 headers={**bearer(token), "Idempotency-Key": "android-diagnosis"},
             )
 
+        with app.state.store.session_factory() as db:
+            execution_count = db.scalar(select(func.count()).select_from(ActionExecutionRecord))
+
     payload = response.json()
     assert response.status_code == 202
     assert payload["status"] == "awaiting_approval"
@@ -163,6 +166,7 @@ async def test_risky_diagnosis_is_persisted_and_requires_approval(tmp_path: Path
     assert payload["action_executed"] is False
     assert payload["approval"]["action"] == "rollback_release"
     assert payload["approval"]["status"] == "pending"
+    assert execution_count == 0
     assert {item["evidence_type"] for item in payload["evidence"]} >= {"metric", "release"}
     assert [item["sequence"] for item in payload["steps"]] == list(range(1, len(payload["steps"]) + 1))
 

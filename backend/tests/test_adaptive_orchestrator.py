@@ -243,6 +243,189 @@ def test_planner_can_skip_repeat_and_interleave_segmentation_and_correlation() -
     )
 
 
+def test_duplicate_tool_arguments_receive_one_audited_replan_without_execution() -> None:
+    script = ScenarioScript(
+        plans=(
+            call("check_business_events", {"hours": 6}),
+            call("check_business_events", {"hours": 6}),
+            finish(),
+        ),
+        finalizer=FinalizerDecision(
+            root_cause_code="telemetry_loss",
+            conclusion="A telemetry delivery event explains the apparent payment loss.",
+            confidence=0.95,
+            supporting_evidence_ids=["ev_1", "ev_2", "ev_3"],
+            conflicting_evidence_ids=[],
+            rejected_hypotheses=["allocation_bias"],
+            recommended_action="repair_telemetry",
+            verification_plan="Validate payment-success delivery and conversion parity.",
+        ),
+        expected_actions=(),
+        expected_status="completed",
+    )
+    model = ScriptedPlannerFinalizer(script)
+    scenario = generate_scenario(ScenarioType.TELEMETRY_LOSS, seed=4213, split="test")
+
+    result = AdaptiveInvestigationOrchestrator(model).run(scenario)
+
+    assert result.status == "completed"
+    assert [step.action for step in result.steps] == [
+        "get_experiment_summary",
+        "check_sample_ratio",
+        "check_business_events",
+    ]
+    assert len(model.plan_calls) == 3
+    assert model.plan_calls[2]["context_snapshot"]["agent_state"]["rejected_tool_calls"] == [
+        {
+            "tool_name": "check_business_events",
+            "arguments": {"hours": 6},
+            "reason": "Identical tool arguments were already used",
+        }
+    ]
+
+
+def test_second_duplicate_tool_arguments_stop_for_human_review() -> None:
+    script = ScenarioScript(
+        plans=(
+            call("check_business_events", {"hours": 6}),
+            call("check_business_events", {"hours": 6}),
+            call("check_business_events", {"hours": 6}),
+        ),
+        finalizer=SCENARIOS[ScenarioType.TELEMETRY_LOSS].finalizer,
+        expected_actions=(),
+        expected_status="needs_human",
+    )
+    model = ScriptedPlannerFinalizer(script)
+    scenario = generate_scenario(ScenarioType.TELEMETRY_LOSS, seed=4214, split="test")
+
+    result = AdaptiveInvestigationOrchestrator(model).run(scenario)
+
+    assert result.status == "needs_human"
+    assert result.degradation_reason == "Identical tool arguments were already used"
+    assert [step.action for step in result.steps] == [
+        "get_experiment_summary",
+        "check_sample_ratio",
+        "check_business_events",
+    ]
+    assert len(model.plan_calls) == 3
+    assert model.finalize_calls == []
+
+
+def test_invalid_tool_arguments_receive_one_audited_replan_without_execution() -> None:
+    script = ScenarioScript(
+        plans=(
+            call("check_business_events", {"hours": 6, "platform": "android"}),
+            call("check_business_events", {"hours": 6}),
+            finish(),
+        ),
+        finalizer=SCENARIOS[ScenarioType.TELEMETRY_LOSS].finalizer,
+        expected_actions=(),
+        expected_status="completed",
+    )
+    model = ScriptedPlannerFinalizer(script)
+    scenario = generate_scenario(ScenarioType.TELEMETRY_LOSS, seed=4216, split="test")
+
+    result = AdaptiveInvestigationOrchestrator(model).run(scenario)
+
+    assert result.status == "completed"
+    assert [step.action for step in result.steps] == [
+        "get_experiment_summary",
+        "check_sample_ratio",
+        "check_business_events",
+    ]
+    assert model.plan_calls[1]["context_snapshot"]["agent_state"]["rejected_tool_calls"] == [
+        {
+            "tool_name": "check_business_events",
+            "arguments": {"hours": 6, "platform": "android"},
+            "reason": "Invalid arguments for check_business_events",
+        }
+    ]
+
+
+def test_step_limit_forces_evidence_gated_finalization() -> None:
+    script = ScenarioScript(
+        plans=(
+            call("slice_metrics", {"dimension": "platform"}),
+            call("list_recent_releases", {"hours": 24, "platform": "android"}),
+            call("check_business_events", {"hours": 24}),
+            call("slice_metrics", {"dimension": "app_version"}),
+            call("search_user_feedback", {"hours": 24}),
+            call(
+                "search_runbooks",
+                {"query": "payment conversion drop", "limit": 3, "domain": "payment"},
+            ),
+            call("slice_metrics", {"dimension": "channel"}),
+            call("slice_metrics", {"dimension": "region"}),
+        ),
+        finalizer=FinalizerDecision(
+            root_cause_code="android_payment_regression",
+            conclusion="The Android-only loss aligns with a recent checkout release.",
+            confidence=0.94,
+            supporting_evidence_ids=["ev_1", "ev_2", "ev_3", "ev_4"],
+            conflicting_evidence_ids=[],
+            rejected_hypotheses=["allocation_bias", "global_demand_change"],
+            recommended_action="rollback_release",
+            verification_plan="Compare Android conversion before and after an approved rollback.",
+        ),
+        expected_actions=(),
+        expected_status="awaiting_approval",
+    )
+    model = ScriptedPlannerFinalizer(script)
+    scenario = generate_scenario(ScenarioType.ANDROID_PAYMENT_REGRESSION, seed=4215, split="test")
+
+    result = AdaptiveInvestigationOrchestrator(model).run(scenario)
+
+    assert result.status == "awaiting_approval"
+    assert len(result.steps) == 10
+    assert len(model.plan_calls) == 8
+    assert len(model.finalize_calls) == 1
+    assert result.model_decisions[-1].decision_type == "finalize_result"
+
+
+def test_evidence_gate_rejection_receives_one_audited_finalizer_retry() -> None:
+    invalid = FinalizerDecision(
+        root_cause_code="telemetry_loss",
+        conclusion="Telemetry loss explains the apparent conversion drop.",
+        confidence=0.95,
+        supporting_evidence_ids=["ev_3"],
+        conflicting_evidence_ids=[],
+        rejected_hypotheses=["allocation_bias"],
+        recommended_action="repair_telemetry",
+        verification_plan="Validate event delivery after repair.",
+    )
+    valid = SCENARIOS[ScenarioType.TELEMETRY_LOSS].finalizer
+
+    class RepairingFinalizer:
+        def __init__(self) -> None:
+            self.plans = deque((call("check_business_events", {"hours": 6}), finish()))
+            self.finalizers = deque((invalid, valid))
+            self.finalize_calls: list[dict] = []
+
+        def plan(self, **kwargs) -> PlannerDecision:
+            return self.plans.popleft()
+
+        def finalize(self, **kwargs) -> FinalizerDecision:
+            self.finalize_calls.append(kwargs)
+            return self.finalizers.popleft()
+
+    model = RepairingFinalizer()
+    scenario = generate_scenario(ScenarioType.TELEMETRY_LOSS, seed=4217, split="test")
+
+    result = AdaptiveInvestigationOrchestrator(model).run(scenario)
+
+    assert result.status == "completed"
+    assert len(model.finalize_calls) == 2
+    assert model.finalize_calls[1]["context_snapshot"]["agent_state"]["rejected_finalizations"] == [
+        {"reason": "Finalizer must cite both mandatory preflight checks"}
+    ]
+    assert [decision.decision_type for decision in result.model_decisions] == [
+        "call_tool",
+        "finalize",
+        "finalize_result",
+        "finalize_result",
+    ]
+
+
 def test_missing_or_unhandled_evidence_cannot_pass_the_evidence_gate() -> None:
     script = ScenarioScript(
         plans=(call("check_business_events", {"hours": 6}), finish()),
@@ -261,13 +444,15 @@ def test_missing_or_unhandled_evidence_cannot_pass_the_evidence_gate() -> None:
     )
     scenario = generate_scenario(ScenarioType.INVENTORY_DEPLETION, seed=4211, split="test")
 
-    result = AdaptiveInvestigationOrchestrator(ScriptedPlannerFinalizer(script)).run(scenario)
+    model = ScriptedPlannerFinalizer(script)
+    result = AdaptiveInvestigationOrchestrator(model).run(scenario)
 
     assert result.status == "needs_human"
     assert result.root_cause == ""
     assert result.proposed_action == ""
     assert result.action_executed is False
     assert "evidence gate" in result.summary.lower()
+    assert len(model.finalize_calls) == 2
 
 
 def test_model_error_after_preflight_never_falls_back_or_bypasses_gate() -> None:

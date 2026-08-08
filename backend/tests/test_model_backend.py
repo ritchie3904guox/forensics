@@ -81,6 +81,21 @@ def request() -> ModelRequest[ExampleOutput]:
     )
 
 
+def test_json_object_provider_receives_the_required_response_schema() -> None:
+    backend, client = make_backend(
+        [completion_response('{"action":"continue","confidence":0.7}')]
+    )
+
+    backend.complete_json(request())
+
+    message_text = "\n".join(
+        message["content"] for message in client.requests[0]["json"]["messages"]
+    )
+    assert "Required response JSON Schema" in message_text
+    assert '"action"' in message_text
+    assert '"confidence"' in message_text
+
+
 @pytest.mark.parametrize(
     "outcome",
     [

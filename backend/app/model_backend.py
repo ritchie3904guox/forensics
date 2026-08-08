@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from time import sleep as default_sleep
 from typing import Any, Callable, Generic, Protocol, TypeVar
@@ -159,7 +160,22 @@ class OpenAICompatibleBackend:
         self.sleep = sleep
 
     def complete_json(self, request: ModelRequest[OutputT]) -> ModelResponse[OutputT]:
-        messages = [dict(message) for message in request.messages]
+        schema = json.dumps(
+            request.response_model.model_json_schema(),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Return one JSON object that validates against the following schema. "
+                    "Do not use Markdown fences or add fields outside the schema. "
+                    f"Required response JSON Schema: {schema}"
+                ),
+            },
+            *(dict(message) for message in request.messages),
+        ]
         response_format = self._response_format(request.response_model)
         first = self._post(
             messages=messages,

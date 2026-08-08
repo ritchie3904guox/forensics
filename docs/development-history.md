@@ -34,8 +34,10 @@
 | 10 | `2e5abef` | 接入生产 API、Celery Outbox、SSE 和 readiness |
 | 11 | `9fb63b0` | 让 SFT/DPO 对齐运行时 Schema 与安全拒绝类型 |
 | 12 | `9528ccba406cb2e61fc65dea675ffc6b77c99d98` | 将 IQL 对齐受治理状态/动作，并隔离离线环境 |
+| 13 | `1717bad` | 更新生产 LLM Agent 的 README、学习、用户、数据与部署文档 |
+| 13 补充 | `1177268` | 完成整体架构、数据链路、模块机制与结构化数据的完整学习指南 |
 
-Step 13 更新 README、学习、用户、数据和部署文档。Step 14 才执行真实 Qdrant、真实 DeepSeek、故障语义、全套测试及文档链接的最终验收；因此本文不提前声称外部验收已完成。
+Step 14 以 `1177268` 为源基线完成框架功能验收。默认全量回归为 `193 passed, 1 skipped`，真实 Qdrant 专项为 `2 passed`，显式 opt-in 的真实 DeepSeek telemetry-loss 调查为 `1 passed`；compileall 和开发/单 VM Compose 渲染也通过。验收只证明功能与安全边界，不生成策略效果结论。环境、命令、问题修复和限制见 `docs/acceptance/2026-08-08-llm-agent-framework-acceptance.md`。
 
 ## 3. 架构演进说明
 

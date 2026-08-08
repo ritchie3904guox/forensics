@@ -228,4 +228,70 @@ def test_deepseek_planner_receives_dynamic_tools_and_validates_contract() -> Non
     assert decision.tool_call.name == "slice_metrics"
     assert decision.tool_call.arguments == {"dimension": "channel"}
     assert client.request is not None
-    assert "context_snapshot" in client.request["messages"][1]["content"]
+    planner_system_message = next(
+        message["content"]
+        for message in client.request["messages"]
+        if message["role"] == "system" and "bounded experiment investigation" in message["content"]
+    )
+    user_message = next(
+        message["content"]
+        for message in client.request["messages"]
+        if message["role"] == "user"
+    )
+    assert "context_snapshot" in user_message
+    assert "agent_state.tool_history" in planner_system_message
+    assert "Never repeat the same tool with identical arguments" in planner_system_message
+
+
+def test_deepseek_finalizer_receives_semantic_rejection_correction_instruction() -> None:
+    class FakeResponse:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self) -> dict:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                '{"root_cause_code":"telemetry_loss","conclusion":"Telemetry loss",'
+                                '"confidence":0.9,"supporting_evidence_ids":["ev_1","ev_2","ev_3"],'
+                                '"conflicting_evidence_ids":[],"rejected_hypotheses":[], '
+                                '"recommended_action":"repair_telemetry",'
+                                '"verification_plan":"Verify event delivery."}'
+                            )
+                        }
+                    }
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.request: dict | None = None
+
+        def post(self, _url: str, **kwargs) -> FakeResponse:
+            self.request = kwargs["json"]
+            return FakeResponse()
+
+    client = FakeClient()
+    policy = DeepSeekDiagnosticPolicy(api_key="test-key", client=client)
+
+    policy.finalize(
+        context_snapshot={
+            "agent_state": {
+                "reasoning_phase": "synthesis",
+                "rejected_finalizations": [
+                    {"reason": "Finalizer must cite both mandatory preflight checks"}
+                ],
+            }
+        }
+    )
+
+    assert client.request is not None
+    finalizer_system_message = next(
+        message["content"]
+        for message in client.request["messages"]
+        if message["role"] == "system" and "Finalizer for an experiment" in message["content"]
+    )
+    assert "agent_state.rejected_finalizations" in finalizer_system_message
+    assert "correct the rejected finalization" in finalizer_system_message
