@@ -55,6 +55,15 @@ class InvestigationModelDecision:
 
 
 @dataclass(frozen=True)
+class InvestigationContextSnapshot:
+    sequence: int
+    decision_sequence: int
+    payload: dict[str, Any]
+    digest: str
+    serialized_characters: int
+
+
+@dataclass(frozen=True)
 class InvestigationResult:
     status: str
     root_cause: str
@@ -70,6 +79,7 @@ class InvestigationResult:
     degraded: bool = False
     degradation_reason: str = ""
     model_decisions: tuple[InvestigationModelDecision, ...] = ()
+    context_snapshots: tuple[InvestigationContextSnapshot, ...] = ()
 
 
 @dataclass

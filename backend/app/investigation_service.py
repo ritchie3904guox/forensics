@@ -9,6 +9,7 @@ from app.experiment_domain import ScenarioType
 from app.experiment_store import (
     ActionExecutionRecord,
     ApprovalRequestRecord,
+    ContextSnapshotRecord,
     EvidenceRecord,
     ExperimentStore,
     IdempotencyRecord,
@@ -160,6 +161,27 @@ class InvestigationService:
                                 evidence_ids[evidence_id]
                                 for evidence_id in decision.conflicting_evidence_ids
                             ],
+                        )
+                    )
+                decision_sequences = {decision.sequence for decision in result.model_decisions}
+                for snapshot in result.context_snapshots:
+                    db.add(
+                        ContextSnapshotRecord(
+                            id=f"{investigation_id}_ctx_{snapshot.sequence}",
+                            investigation_id=investigation_id,
+                            decision_id=(
+                                f"{investigation_id}_decision_{snapshot.decision_sequence}"
+                                if snapshot.decision_sequence in decision_sequences
+                                else None
+                            ),
+                            sequence=snapshot.sequence,
+                            payload={
+                                **snapshot.payload,
+                                "persistence_metadata": {
+                                    "digest": snapshot.digest,
+                                    "serialized_characters": snapshot.serialized_characters,
+                                },
+                            },
                         )
                     )
                 investigation.status = result.status

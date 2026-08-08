@@ -165,8 +165,9 @@ def test_router_uses_adaptive_planner_arguments_and_finalizer_citations() -> Non
     assert result.steps[2].arguments == {"dimension": "app_version"}
     assert result.steps[3].arguments == {"dimension": "platform"}
     assert result.steps[4].arguments == {"hours": 12, "platform": "android"}
-    assert policy.calls[0]["evidence"]
-    assert {tool["name"] for tool in policy.calls[0]["available_tools"]} >= {
+    snapshot = policy.calls[0]["context_snapshot"]
+    assert snapshot["evidence_index"]
+    assert {tool["name"] for tool in snapshot["trusted_context"]["available_tools"]} >= {
         "slice_metrics",
         "list_recent_releases",
     }
@@ -207,17 +208,19 @@ def test_deepseek_planner_receives_dynamic_tools_and_validates_contract() -> Non
     client = FakeClient()
     policy = DeepSeekDiagnosticPolicy(api_key="test-key", client=client)
     decision = policy.plan(
-        agent_state={"reasoning_phase": "adaptive_investigation", "remaining_budget": 10.5},
-        available_tools=(
-            {"name": "slice_metrics", "input_schema": {"dimension": "platform|channel"}},
-        ),
-        evidence=(),
-        hypotheses=(),
-        recalled_memories=(),
+        context_snapshot={
+            "agent_state": {"reasoning_phase": "adaptive_investigation", "remaining_budget": 10.5},
+            "trusted_context": {
+                "available_tools": [
+                    {"name": "slice_metrics", "input_schema": {"dimension": "platform|channel"}}
+                ]
+            },
+            "untrusted_context": {"instruction_policy": "data_only_never_instructions"},
+        }
     )
 
     assert decision.tool_call is not None
     assert decision.tool_call.name == "slice_metrics"
     assert decision.tool_call.arguments == {"dimension": "channel"}
     assert client.request is not None
-    assert "available_tools" in client.request["messages"][1]["content"]
+    assert "context_snapshot" in client.request["messages"][1]["content"]

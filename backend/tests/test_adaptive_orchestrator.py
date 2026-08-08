@@ -190,6 +190,8 @@ def test_six_scenarios_follow_adaptive_or_early_finalize_paths(scenario_type: Sc
     assert tuple(step.action for step in result.steps) == script.expected_actions
     assert [item.id for item in result.evidence] == [f"ev_{index}" for index in range(1, len(result.evidence) + 1)]
     assert len(model.finalize_calls) == 1
+    assert result.context_snapshots
+    assert all(call_args.keys() == {"context_snapshot"} for call_args in model.plan_calls)
     assert result.model_decisions[-1].decision_type == "finalize_result"
     assert result.model_decisions[-1].supporting_evidence_ids == tuple(
         script.finalizer.supporting_evidence_ids
@@ -235,7 +237,10 @@ def test_planner_can_skip_repeat_and_interleave_segmentation_and_correlation() -
     assert result.steps[4].arguments == {"dimension": "platform"}
     assert "Planner rationale" not in " ".join(item.summary for item in result.evidence)
     assert result.model_decisions[0].reason_summary == "Collect discriminating evidence."
-    assert all(call["available_tools"] for call in model.plan_calls[:-1])
+    assert all(
+        call_args["context_snapshot"]["trusted_context"]["available_tools"]
+        for call_args in model.plan_calls[:-1]
+    )
 
 
 def test_missing_or_unhandled_evidence_cannot_pass_the_evidence_gate() -> None:

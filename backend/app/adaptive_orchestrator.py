@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-from dataclasses import asdict
 import json
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.agent_context import AssembledContextSnapshot, ContextAssembler
 from app.experiment_domain import SyntheticScenario
 from app.experiment_tools import ScenarioGateway, ToolObservation, execute_tool
 from app.investigation_agent import (
     AgentEvidence,
+    InvestigationContextSnapshot,
     InvestigationModelDecision,
     InvestigationResult,
     InvestigationStep,
@@ -88,11 +89,7 @@ class ModelPlannerFinalizer:
     def plan(
         self,
         *,
-        agent_state: dict[str, Any],
-        available_tools: tuple[dict[str, Any], ...],
-        evidence: tuple[AgentEvidence, ...],
-        hypotheses: tuple[HypothesisUpdate, ...],
-        recalled_memories: tuple[tuple[str, str], ...],
+        context_snapshot: dict[str, Any],
     ) -> PlannerDecision:
         self._decision_sequence += 1
         response = self.backend.complete_json(
@@ -114,16 +111,7 @@ class ModelPlannerFinalizer:
                     {
                         "role": "user",
                         "content": json.dumps(
-                            {
-                                "agent_state": agent_state,
-                                "available_tools": available_tools,
-                                "hypotheses": [item.model_dump() for item in hypotheses],
-                                "evidence": [_evidence_payload(item) for item in evidence],
-                                "recalled_memories": [
-                                    {"memory_id": memory_id, "text": text}
-                                    for memory_id, text in recalled_memories
-                                ],
-                            },
+                            {"context_snapshot": context_snapshot},
                             ensure_ascii=False,
                             default=str,
                         ),
@@ -136,10 +124,7 @@ class ModelPlannerFinalizer:
     def finalize(
         self,
         *,
-        agent_state: dict[str, Any],
-        evidence: tuple[AgentEvidence, ...],
-        hypotheses: tuple[HypothesisUpdate, ...],
-        recalled_memories: tuple[tuple[str, str], ...],
+        context_snapshot: dict[str, Any],
     ) -> FinalizerDecision:
         self._decision_sequence += 1
         response = self.backend.complete_json(
@@ -160,12 +145,7 @@ class ModelPlannerFinalizer:
                     {
                         "role": "user",
                         "content": json.dumps(
-                            {
-                                "agent_state": agent_state,
-                                "hypotheses": [item.model_dump() for item in hypotheses],
-                                "evidence": [_evidence_payload(item) for item in evidence],
-                                "recalled_memory_ids": [memory_id for memory_id, _ in recalled_memories],
-                            },
+                            {"context_snapshot": context_snapshot},
                             ensure_ascii=False,
                             default=str,
                         ),
@@ -249,6 +229,7 @@ class AdaptiveInvestigationOrchestrator:
         budget: float = 12.0,
         max_steps: int = 10,
         registry: ToolRegistry | None = None,
+        context_assembler: ContextAssembler | None = None,
     ):
         self.planner_finalizer = planner_finalizer
         self.initial_budget = budget
@@ -257,6 +238,7 @@ class AdaptiveInvestigationOrchestrator:
         self.resolver = CapabilityResolver(self.registry)
         self.safety_gate = SafetyGate(self.registry)
         self.evidence_gate = EvidenceGate()
+        self.context_assembler = context_assembler or ContextAssembler()
 
     def run(
         self,
@@ -271,6 +253,7 @@ class AdaptiveInvestigationOrchestrator:
         history: list[ToolCallRecord] = []
         hypotheses: dict[str, HypothesisUpdate] = {}
         model_decisions: list[InvestigationModelDecision] = []
+        context_snapshots: list[InvestigationContextSnapshot] = []
 
         try:
             for phase, tool_name in (
@@ -291,17 +274,25 @@ class AdaptiveInvestigationOrchestrator:
 
             while len(steps) < self.max_steps:
                 available = self._adaptive_tools(budget, steps, history)
-                decision = self.planner_finalizer.plan(
-                    agent_state=self._state_payload(
-                        InvestigationReasoningPhase.ADAPTIVE_INVESTIGATION,
-                        budget,
-                        steps,
-                        history,
-                    ),
+                planner_context = self._assemble_context(
+                    reasoning_phase=InvestigationReasoningPhase.ADAPTIVE_INVESTIGATION,
+                    budget=budget,
+                    steps=steps,
+                    evidence=evidence,
+                    history=history,
+                    hypotheses=hypotheses,
                     available_tools=tuple(spec.prompt_payload() for spec in available),
-                    evidence=tuple(evidence),
-                    hypotheses=tuple(hypotheses.values()),
                     recalled_memories=recalled_memories,
+                )
+                context_snapshots.append(
+                    self._context_audit(
+                        planner_context,
+                        sequence=len(context_snapshots) + 1,
+                        decision_sequence=len(model_decisions) + 1,
+                    )
+                )
+                decision = self.planner_finalizer.plan(
+                    context_snapshot=planner_context.payload,
                 )
                 if not isinstance(decision, PlannerDecision):
                     decision = PlannerDecision.model_validate(decision)
@@ -310,16 +301,25 @@ class AdaptiveInvestigationOrchestrator:
                     self._validate_hypothesis_update(update, evidence)
                     hypotheses[update.hypothesis_id] = update
                 if decision.decision_type == "finalize":
-                    finalizer = self.planner_finalizer.finalize(
-                        agent_state=self._state_payload(
-                            InvestigationReasoningPhase.SYNTHESIS,
-                            budget,
-                            steps,
-                            history,
-                        ),
-                        evidence=tuple(evidence),
-                        hypotheses=tuple(hypotheses.values()),
+                    finalizer_context = self._assemble_context(
+                        reasoning_phase=InvestigationReasoningPhase.SYNTHESIS,
+                        budget=budget,
+                        steps=steps,
+                        evidence=evidence,
+                        history=history,
+                        hypotheses=hypotheses,
+                        available_tools=(),
                         recalled_memories=recalled_memories,
+                    )
+                    context_snapshots.append(
+                        self._context_audit(
+                            finalizer_context,
+                            sequence=len(context_snapshots) + 1,
+                            decision_sequence=len(model_decisions) + 1,
+                        )
+                    )
+                    finalizer = self.planner_finalizer.finalize(
+                        context_snapshot=finalizer_context.payload,
                     )
                     if not isinstance(finalizer, FinalizerDecision):
                         finalizer = FinalizerDecision.model_validate(finalizer)
@@ -347,6 +347,7 @@ class AdaptiveInvestigationOrchestrator:
                         policy_requested="llm",
                         policy_used="llm",
                         model_decisions=tuple(model_decisions),
+                        context_snapshots=tuple(context_snapshots),
                     )
 
                 assert decision.tool_call is not None
@@ -386,7 +387,48 @@ class AdaptiveInvestigationOrchestrator:
                 degraded=True,
                 degradation_reason=str(exc)[:500],
                 model_decisions=tuple(model_decisions),
+                context_snapshots=tuple(context_snapshots),
             )
+
+    def _assemble_context(
+        self,
+        *,
+        reasoning_phase: InvestigationReasoningPhase,
+        budget: float,
+        steps: list[InvestigationStep],
+        evidence: list[AgentEvidence],
+        history: list[ToolCallRecord],
+        hypotheses: dict[str, HypothesisUpdate],
+        available_tools: tuple[dict[str, Any], ...],
+        recalled_memories: tuple[tuple[str, str], ...],
+    ) -> AssembledContextSnapshot:
+        return self.context_assembler.assemble(
+            agent_state=self._state_payload(reasoning_phase, budget, steps, history),
+            available_tools=available_tools,
+            evidence=tuple(evidence),
+            hypotheses=tuple(hypotheses.values()),
+            steps=tuple(steps),
+            recalled_memories=recalled_memories,
+            approval_state={
+                "status": "not_requested",
+                "required_actions": sorted(_APPROVAL_REQUIRED_ACTIONS),
+            },
+        )
+
+    @staticmethod
+    def _context_audit(
+        snapshot: AssembledContextSnapshot,
+        *,
+        sequence: int,
+        decision_sequence: int,
+    ) -> InvestigationContextSnapshot:
+        return InvestigationContextSnapshot(
+            sequence=sequence,
+            decision_sequence=decision_sequence,
+            payload=snapshot.payload,
+            digest=snapshot.digest,
+            serialized_characters=snapshot.serialized_characters,
+        )
 
     @staticmethod
     def _planner_audit(decision: PlannerDecision, sequence: int) -> InvestigationModelDecision:
@@ -549,7 +591,3 @@ class AdaptiveInvestigationOrchestrator:
                 for record in state.tool_history
             ],
         }
-
-
-def _evidence_payload(evidence: AgentEvidence) -> dict[str, Any]:
-    return asdict(evidence)

@@ -11,6 +11,7 @@ from app.experiment_store import (
     ActionExecutionRecord,
     AlertRecord,
     ApprovalRequestRecord,
+    ContextSnapshotRecord,
     ScenarioTruthRecord,
 )
 from app.model_backend import ModelStructureError, ModelTrace
@@ -140,6 +141,8 @@ async def test_required_llm_failure_persists_needs_human_without_fallback(tmp_pa
         ["ev", "1"],
         ["ev", "2"],
     ]
+    with app.state.store.session_factory() as db:
+        assert db.query(ContextSnapshotRecord).count() == 1
 
 
 async def test_risky_diagnosis_is_persisted_and_requires_approval(tmp_path: Path) -> None:
