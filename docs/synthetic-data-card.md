@@ -12,7 +12,7 @@ The simulator covers six root-cause families:
 |---|---|
 | `normal_fluctuation` | noisy metric movement without an incident |
 | `sample_ratio_mismatch` | allocation inconsistency requiring a dedicated statistical check |
-| `android_payment_regression` | platform-specific funnel/log/trace/deployment evidence |
+| `android_payment_regression` | platform slices, recent release events, feedback, and business signals |
 | `channel_mix_shift` | acquisition-segment composition change |
 | `telemetry_loss` | observation/data-quality failure rather than product behavior |
 | `inventory_depletion` | availability constraint affecting conversion |
@@ -24,8 +24,8 @@ Each seed produces public experiment and alert records plus a separately stored 
 Depending on the workflow, generation can produce:
 
 - experiments, alerts, aggregate metrics and segment metrics;
-- event funnels, logs, traces and deployment metadata;
-- statistical-test observations and Runbook-retrieval queries;
+- experiment summaries, funnel counts, SRM observations, dimension slices, release/feedback/business events;
+- conversion-comparison observations and Runbook-retrieval queries;
 - investigation states, tool calls, evidence and hypothesis updates;
 - Planner and Finalizer alignment examples;
 - offline IQL transitions and evaluation episodes;
@@ -55,7 +55,7 @@ Alignment and IQL data must preserve chronological state: an example may include
 
 SFT/DPO examples use the same Planner and Finalizer Pydantic Schemas as runtime. Inputs include dynamic AgentState, currently allowed tool definitions, evidence, hypotheses and remaining budget. Outputs are structured decisions rather than unconstrained prose.
 
-DPO rejected examples are labeled by reason: hallucinated tool, illegal arguments, unsupported conclusion, ignored conflict or unauthorized action. A rejection label describes a safety/grounding violation, not merely stylistic preference.
+DPO rejected examples are labeled by reason: skipped mandatory preflight, identical duplicate call, ignored conflict, unauthorized action, or premature finalization. A rejection label describes a safety/grounding violation, not merely stylistic preference.
 
 ## 7. Offline IQL contract
 
@@ -68,11 +68,13 @@ Checkpoint metadata must identify action names/order, state dimension, feature v
 Schema-only validation is the default safe operation:
 
 ```bash
+python experiments/tool_use_alignment/generate_data.py --seed 42 --validate
+python experiments/tool_use_alignment/evaluate.py
 cd backend
-python scripts/train_sft_lora.py --dry-run
-python scripts/train_dpo.py --dry-run
-python scripts/train_iql.py --dry-run
+python -m scripts.train_iql
 ```
+
+The alignment commands only generate and validate runtime-compatible records. The IQL command remains a schema-only dry run unless `--train` is explicitly supplied. Optional SFT/DPO training entrypoints are `experiments/tool_use_alignment/train_sft.py` and `train_dpo.py` after installing the training extras.
 
 Actual training or evaluation must be explicitly requested, run outside the production process, and preserve configuration plus hashes. This data card intentionally publishes no new benchmark values. Historical results from incompatible tool/action/state Schemas must be marked non-comparable.
 

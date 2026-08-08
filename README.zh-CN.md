@@ -143,11 +143,13 @@ celery -A app.worker_entrypoint:celery_app worker --loglevel=INFO --concurrency=
 对齐脚本默认只校验 Planner/Finalizer 数据 Schema；训练必须显式开启，制品位于运行时代码之外。IQL 默认同样只做 Schema dry-run，真实训练需要显式参数与兼容 checkpoint。任何训练命令都不会放宽运行时安全边界。
 
 ```bash
+python experiments/tool_use_alignment/generate_data.py --seed 42 --validate
+python experiments/tool_use_alignment/evaluate.py
 cd backend
-python scripts/train_sft_lora.py --dry-run
-python scripts/train_dpo.py --dry-run
-python scripts/train_iql.py --dry-run
+python -m scripts.train_iql
 ```
+
+前两条命令只生成并校验与运行时 Schema 对齐的 SFT/DPO 数据，不执行训练。IQL 命令只有显式加入 `--train` 才会训练。安装 `backend[training]` 后，可分别显式运行 `experiments/tool_use_alignment/train_sft.py` 和 `train_dpo.py` 进行可选模型训练。
 
 数据字段、DPO 拒绝类型、IQL 状态编码、动作掩码和 checkpoint 兼容规则详见[技术学习资料](docs/project-technical-reference.md)。
 

@@ -8,6 +8,8 @@
 
 **Tech Stack:** Markdown, Mermaid, Python 3.12/pytest documentation contracts, current FastAPI/Pydantic/SQLAlchemy/Celery/Qdrant/LLM runtime source as the truth basis, Git.
 
+**Approved execution adjustment:** automated documentation tests cover file existence, ordered chapters, primary navigation, and local-link resolution. Human-readable prose is verified against a source checklist and the real runtime test suites; no keyword-stuffing or line-count threshold is added.
+
 ## Global Constraints
 
 - Follow `docs/superpowers/specs/2026-08-08-complete-project-learning-guide-design.md` exactly.
@@ -244,8 +246,8 @@ Include Mermaid diagrams for component/network/permission boundaries, current en
 app.main:app
 app.worker_entrypoint:celery_app
 python -m app.commands.index_runbooks
-backend/scripts/train_sft_lora.py
-backend/scripts/train_dpo.py
+experiments/tool_use_alignment/train_sft.py
+experiments/tool_use_alignment/train_dpo.py
 backend/scripts/train_iql.py
 ```
 
@@ -466,7 +468,7 @@ def test_complete_learning_guide_covers_learning_history_and_boundaries() -> Non
     guide = read(LEARNING_GUIDE)
     required = (
         "IQLPlannerFinalizer", "action_mask", "feature_version",
-        "train_sft_lora.py", "train_dpo.py", "train_iql.py",
+        "train_sft.py", "train_dpo.py", "train_iql.py",
         "当前未由 `app.main` 装配", "services.py", "mcp_client.py",
         "AGENT_POLICY=llm", "LLM_REQUIRED=true", "RUNBOOK_REQUIRED=true",
         "不发布新的 benchmark 数字",
@@ -494,9 +496,9 @@ Expected: FAIL because chapters 13–19 remain skeleton text and the guide is be
 ```text
 backend/app/agentic_rl.py
 experiments/agentic_rl/offline.py
-backend/app/tool_use_alignment.py
-backend/scripts/train_sft_lora.py
-backend/scripts/train_dpo.py
+experiments/tool_use_alignment/data.py
+experiments/tool_use_alignment/train_sft.py
+experiments/tool_use_alignment/train_dpo.py
 backend/scripts/train_iql.py
 experiments/tool_use_alignment/*.py
 docs/evaluation-compatibility.md

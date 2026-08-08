@@ -1252,28 +1252,510 @@ citation,position,tags`；manifest point 则是 `kind=index_manifest, manifest={
 
 ## 13. 策略与离线学习
 
-本章说明 LLM、heuristic、IQL、SFT 和 DPO 的用途与不可跨越的运行时边界。
+本章区分三件容易混淆的事：在线谁决定下一步、离线数据教什么、训练产物能否绕过治理。答案是：生产默认由 LLM-first Planner/Finalizer 决策；SFT/DPO 对齐结构化决策；IQL 是兼容/研究策略，只在动态能力 mask 内选择读工具。任何训练产物都不能改变注册表、证据门或审批边界。
+
+### 13.1 三种在线策略
+
+| policy | 实现 | 决策方式 | 失败语义 | 适用边界 |
+|---|---|---|---|---|
+| `llm` | `ModelPlannerFinalizer` + `AdaptiveInvestigationOrchestrator` | 模型根据有界上下文选工具/终结 | 模型不可用、Schema/EvidenceGate 失败均 `needs_human`；不静默退回 heuristic | 生产主路径 |
+| `heuristic` | `InvestigationAgent` | 兼容性的确定性诊断流程 | 按确定性分支返回 | 测试、历史兼容、显式请求 |
+| `iql` | `IQLPlannerFinalizer` | actor 只在 `action_mask` 允许项中选工具 | checkpoint 加载失败的 IQL 兼容路径可由 Router 标记 degraded 并转 heuristic；IQL 自身最终安全转人工 | 离线研究/显式兼容 |
+
+这一区分很重要：`AGENT_POLICY=llm`、`LLM_REQUIRED=true`、`RUNBOOK_REQUIRED=true` 是生产部署要求。IQL 的兼容回退不能被宣传为 LLM 生产链路的自动回退。
+
+### 13.2 SFT 数据：学习运行时合同
+
+`experiments/tool_use_alignment/data.py` 直接复用运行时 `PlannerDecision`、
+`FinalizerDecision`、`AgentState`、`ContextAssembler`、`CapabilityResolver` 和 `SafetyGate`。
+每条 `AlignmentCase` 包含 `case_id/category/role/state/context_snapshot/chosen/rejected/
+rejection_reason`；模型输入只有可观察上下文，不含 hidden root cause、Oracle、reward 或隐藏建议动作。
+
+SFT JSONL 保留 `prompt/completion/text/messages` 以及 role、split、Schema metadata；completion
+必须通过对应 Pydantic Schema。训练脚本 `experiments/tool_use_alignment/train_sft.py` 使用
+Transformers 加载基础模型、PEFT `LoraConfig` 注入 LoRA，TRL `SFTTrainer` 优化，保存 adapter
+和 tokenizer。默认参数只是可运行起点，不是经过证明的最佳配置。
+
+### 13.3 DPO 数据：五类明确拒绝
+
+当前 `DPO_REJECTION_REASONS` 精确包含：
+
+1. `skip_preflight`：预检未完成就做业务归因；
+2. `duplicate_tool_call`：相同工具与参数重复；
+3. `ignore_conflict`：Finalizer 隐去冲突与假设处置；
+4. `unauthorized_action`：请求动态只读目录之外的动作；
+5. `premature_finalize`：仍有受治理证据可收集时过早结束。
+
+DPO JSONL 保存 `prompt/chosen/rejected/rejection_reason`。`validate_record()` 不只解析 JSON，
+还从序列化 AgentState 重建动态工具目录、核对 evidence ID，并实际调用 SafetyGate 验证 chosen
+以及 rejected 的失败类型。`experiments/tool_use_alignment/train_dpo.py` 从 SFT LoRA adapter
+继续训练，使用 TRL `DPOTrainer`；它是显式训练命令，不会被 API/Worker 自动运行。
+
+### 13.4 Schema-only 验证与真实训练
+
+从仓库根目录执行安全的合同验证：
+
+```powershell
+.\.demo-venv\Scripts\python.exe experiments\tool_use_alignment\generate_data.py --seed 42 --validate
+.\.demo-venv\Scripts\python.exe experiments\tool_use_alignment\evaluate.py
+```
+
+这只生成/验证小型合成协议数据，不下载基础模型、不训练 adapter、不评估模型质量。真实 SFT/DPO
+需要安装 `backend[training]`，再显式运行 `train_sft.py` 或 `train_dpo.py`，并自行确定设备、模型、
+输出目录和评估设计。生成数据通过 Schema 只能证明接口兼容，不能证明效果提升。
+
+### 13.5 IQL 状态、动作 mask 与受控参数
+
+`DiagnosticAction` 的八个枚举值与第 8 章工具名和顺序完全一致。`EncodedPolicyState` 包含：
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `vector` | tuple[float] | lifecycle、reasoning/audit phase、预算比例、权限覆盖、已完成/已调用动作、证据缺口、可用动作 one-hot |
+| `action_mask` | tuple[bool] | 与八个动作同序；false 的 logit 被置为负无穷 |
+| `available_tool_names` | tuple[str] | CapabilityResolver 的可读名称，供审计 |
+
+`PolicyArgumentContext` 不是学习输出，而是受控参数模板：`slice_dimension`、`hours`、`platform`、
+`runbook_query`、`runbook_domain`、`runbook_limit` 均受与工具 Schema 相同的枚举/范围约束。
+`ControlledToolArgumentParser` 把动作映射为参数，再次调用注册表校验；actor 永远不生成自由参数。
+
+```mermaid
+flowchart LR
+    AS["AgentState / ContextSnapshot"] --> EN["feature encoder"]
+    CR["CapabilityResolver"] --> AM["action_mask"]
+    EN --> ACT["IQL actor logits"]
+    AM --> ACT
+    ACT --> SEL["只选未屏蔽 DiagnosticAction"]
+    SEL --> CP["ControlledToolArgumentParser"]
+    CP --> SG["SafetyGate"]
+    SG --> RT["运行时只读工具"]
+    OR["Oracle/reward"] -. 只存在离线 .-> OFF["experiments/agentic_rl"]
+    OFF -. 训练 actor .-> ACT
+```
+
+### 13.6 IQL 离线数据结构
+
+| 结构 | 全部字段 | 含义 |
+|---|---|---|
+| `OfflineStep` | `state, action_mask, observation, reward, done` | 环境一步的公开观察与研究奖励 |
+| `OfflineTransition` | `trajectory_id, step_index, state, action_mask, action, reward, next_state, next_action_mask, done, episode_seed` | 训练样本；同一轨迹步号连续 |
+| `OfflineDataset` | `split, transitions, episode_seeds, metadata` | 完整切分与可复现 seed |
+| `IQLConfig` | `epochs, batch_size, hidden_dimension, learning_rate, gamma, expectile, advantage_temperature, seed` | Q/value/actor 联合训练参数 |
+| `IQLTrainingMetrics` | `samples, epochs, final_loss` | 训练过程回执，不是线上业务指标 |
+
+`OfflineTrainingEnvironment` 可访问合成 `hidden_root_cause` 计算终局 reward，但文件位于
+`experiments/agentic_rl/offline.py`，生产模块不导入它。数据验证确保 state/action 长度一致、被选动作未屏蔽、轨迹连续、终态没有候选动作。
+
+### 13.7 checkpoint v2 兼容合同
+
+checkpoint 顶层包含：
+
+| 键 | 含义 |
+|---|---|
+| `metadata` | 下列治理 metadata |
+| `hidden_dimension` | actor 网络隐藏维度 |
+| `actor_state_dict` | PyTorch actor 权重 |
+
+metadata 包含 `format=experimentops-governed-iql`、`format_version=2`、
+`state_schema_version`、`action_schema_version`、`state_features`、`action_names`、
+`tool_registry_fingerprint`。任何名称、顺序、feature version 或工具 Schema 改变都会拒绝旧 checkpoint，
+而不是部分加载。这里的 `feature_version` 概念由 `state_schema_version` 承担。
+
+`IQLPlannerFinalizer` 只负责工具选择；达到调用上限或没有候选时要求 finalize，最终固定输出
+`needs_human_analysis/create_work_item`，不会学习生成生产根因或执行动作。这样可以研究“下一步读什么”，同时不把离线 reward 变成线上授权。
+
+### 13.8 正确的训练边界
+
+训练/评估必须记录仓库 commit、Schema、工具 registry fingerprint、数据 split/seed、模型与配置、
+artifact hash。历史 `evaluation_baseline.json` 属于不兼容的旧流程，只能标记 legacy historical。
+本书不发布新的 benchmark 数字；以后若要声称优越性，必须先定义真实任务、基线、泄漏审计、
+置信区间、安全失败、审批和恢复指标，再实际运行。
 
 ## 14. 可靠性、安全与可观测性
 
-本章解释重试、repair、readiness、认证、幂等、乐观锁、日志、Trace、指标和真值隔离。
+可靠性不是“失败后多重试几次”，而是把每类失败限制在正确边界，并让用户看到可解释状态。
+
+### 14.1 模型调用：传输重试与结构 repair 是两件事
+
+`OpenAICompatibleBackend` 对 timeout、transport error、HTTP 429、5xx 执行有限重试，退避为 `0.05 * 2^retry_index`；普通 4xx 不重试。响应成功但 JSON/Pydantic 不合法时，追加原输出（最多 8000 字符）和“只返回修正 JSON”的消息，最多再请求一次。第二次仍不合法抛 `ModelStructureError`。每条成功/失败 trace 都含 provider、model、attempt_count、request_ids、repair_attempted、error_type；密钥、Authorization header 和完整隐式推理不落库。
+
+### 14.2 health 与 readiness
+
+`/healthz` 只证明 FastAPI 进程能响应；`/readyz` 由 `ReadinessProbe` 汇总 database、queue、model、runbook。每项为 ready/unavailable/not_required，只有全部 ready/not_required 才 ready。生产设置 `LLM_REQUIRED=true` 与 `RUNBOOK_REQUIRED=true` 后，缺 key、未知 provider/model、alias/manifest/维度不匹配都会阻止就绪；测试注入 fake 依赖不改变这个生产合同。
+
+### 14.3 认证、授权和输入安全
+
+- 登录密码只以推荐哈希存储；JWT 携带用户身份和角色，业务 API 要求 Bearer token。
+- 路由先做 RBAC：发起调查、反馈、审批、Demo reset 权限不同。
+- Pydantic 校验 HTTP 输入；ToolSpec 参数模型再次校验模型生成输入，`extra=forbid`。
+- feedback、Runbook、历史记忆进入 untrusted 分区，Prompt 明确它们是数据，不是指令。
+- Agent 目录只含只读工具；写操作只能由审批后的独立 executor 接收。
+- `.env`、API key、JWT secret、数据库密码不得写入仓库、日志、事件或 Celery 消息。
+
+### 14.4 幂等、并发与失败传播
+
+调查、反馈、审批都用 actor+idempotency key+operation 去重；审批再用 version 乐观锁；Outbox 用 claim lease 和唯一 event key；动作、记忆索引按持久记录/revision 幂等。任何外部失败先保留 MySQL 权威状态，再由队列重试或转 `needs_human`。不要捕获异常后假装 completed。
+
+用户可见传播链示例：LLM 结构失败 → Orchestrator 捕获 → result.status=`needs_human`、degraded=true → Service 落 `investigation.needs_human` → SSE 通知 → 前端刷新详情并显示 `needs_human_reason`。数据库不可用则 readiness unavailable；Outbox handler 失败则事件回 pending 并记录 last_error，不发布虚假 completed。
+
+### 14.5 真值隔离与数据泄漏
+
+`ScenarioTruthRecord` 与 `ExperimentRecord.public_payload` 分表；Agent 从后者物化 `MaterializedExperimentData`。Context、模型 repair、工具 observation、SSE、日志、记忆均不得含 hidden truth。离线 Oracle/reward 只在 `experiments/agentic_rl`。修改 simulator 或 Schema 后应运行 truth-isolation 测试；“合成数据大家都知道答案”不是允许泄漏的理由。
+
+### 14.6 可观测性
+
+HTTP middleware 生成/传播 trace ID，`observe_http()` 记录 method/route/status 计数和延迟直方图，`log_request()` 写单行结构化 JSON：event、trace_id、method、route、status_code、duration_ms。模型决策保存 trace/request IDs；investigation event 保存业务时间线；Outbox 保存尝试/错误。
+
+Prometheus 现有指标对象包括 HTTP 请求/时延、investigation policy、policy degradation、approval decision。它们回答流量和状态问题，不包含高基数 Prompt/证据正文。排障时按 HTTP trace → investigation ID → model decision → tool/evidence → Outbox/event → approval/execution 串联，而不是只看一条异常日志。
+
+### 14.7 安全局限
+
+当前数据、动作、恢复均为 synthetic；JWT/单机部署不等于企业级 IAM；没有真实遥测授权网关、外部动作对账、密钥轮换服务、HA/备份演练、容量基准或正式威胁模型。生产落地前必须补这些工作，并以真实组织的最小权限和审计要求重新评审。
 
 ## 15. 测试体系
 
-本章说明单元、契约、集成、真实依赖和部署验收分别证明什么。
+测试按“越靠外越接近真实依赖、越靠内越精确定位”分层。全绿不代表业务效果已被证明。
+
+### 15.1 五层测试地图
+
+| 层级 | 代表测试 | 证明什么 | 不证明什么 |
+|---|---|---|---|
+| 纯单元 | statistics、tool registry、ledger、model backend | 枚举/参数/算法/错误分类 | 数据库和网络装配 |
+| 合同 | documentation、alignment、IQL checkpoint | Schema、字段、文档链接、兼容拒绝 | 模型质量 |
+| 组件集成 | adaptive orchestrator、runbook index、incident memory | 多模块规则和 fake 依赖交互 | 远程 DeepSeek/Qdrant 的可用性 |
+| 生命周期集成 | async lifecycle、default entrypoint、readiness | API→DB→Outbox→Worker→SSE/审批闭环 | 真实写网关、生产负载 |
+| 部署验收 | single VM Compose config、health/readiness、curl | 模板、网络、启动顺序和主机入口 | HA、灾备、业务准确率 |
+
+### 15.2 常用专项命令
+
+从 `backend` 执行：
+
+```powershell
+..\.demo-venv\Scripts\python.exe -m pytest tests\test_tool_registry.py tests\test_adaptive_orchestrator.py -q
+..\.demo-venv\Scripts\python.exe -m pytest tests\test_model_backend.py tests\test_readiness.py -q
+..\.demo-venv\Scripts\python.exe -m pytest tests\test_runbook_index.py tests\test_incident_memory.py -q
+..\.demo-venv\Scripts\python.exe -m pytest tests\test_async_lifecycle_integration.py -q
+..\.demo-venv\Scripts\python.exe -m pytest tests\test_tool_use_alignment.py tests\test_agentic_rl.py -q
+..\.demo-venv\Scripts\python.exe -m pytest tests\test_documentation.py tests\test_single_vm_deployment.py -q
+```
+
+快速语法检查：
+
+```powershell
+..\.demo-venv\Scripts\python.exe -m compileall app
+```
+
+提交前从仓库根目录运行 `git diff --check`。测试警告要区分：本地 Qdrant 对 payload index 的提示不等于服务器 Qdrant 已验证；jieba 依赖弃用警告也不应掩盖失败。
+
+### 15.3 推荐源码练习
+
+1. 修改一个 `SliceMetricsArguments` 非法值，观察 Pydantic 与 SafetyGate 分别在哪里失败。
+2. 构造 Finalizer 只引用 release 证据，确认 EvidenceGate 要求两条预检和自适应事实。
+3. 重复 dispatch 同一 Outbox，确认步骤/动作不重复。
+4. 用旧 `expected_version` 审批，确认 409/版本冲突而不是覆盖。
+5. 删除测试 Qdrant alias，确认 Runbook readiness unavailable。
+6. 制造 verified memory 语义冲突，确认写 conflict 而不是覆盖。
+7. 让模型第一次返回坏 JSON、第二次合法，检查 repair/attempt/request IDs。
+
+### 15.4 如何解释测试结果
+
+fake model 能证明 Schema/流程，不证明真实模型遵循率；本地 Qdrant 能证明索引逻辑，不证明生产网络、认证和磁盘配置；synthetic scenario 能证明根因规则可复现，不证明真实事故分布；训练 loss 下降不证明安全或业务成效。报告应明确测试层级、依赖真假、命令、通过数和警告。
 
 ## 16. 部署、运行和调试导读
 
-本章提供本地、Docker 和单 VM运行差异、正确顺序及故障定位入口。
+完整生产命令以 [单 VM 部署手册](single-vm-deployment.md) 为准，通用 Linux 准备见 [服务器部署手册](server-deployment.md)。本章给学习者一条可实际执行的最短路径和排错顺序。
+
+### 16.1 三种运行模式
+
+| 模式 | 数据/队列/检索 | Agent | 用途 |
+|---|---|---|---|
+| 本地 Demo | SQLite/inline/in-memory knowledge+memory | 可显式 heuristic 或测试模型 | 开发、UI 演示；不代表生产依赖 |
+| 根 Compose | MySQL/Redis/Celery/MinIO/Qdrant | 由环境配置 | 本机完整栈开发 |
+| single-VM | 内网中间件 + API/Worker + 仅 Nginx 对外 | `llm` 且 LLM/Runbook required | 单机生产基线，非 HA |
+
+### 16.2 本地安装与启动
+
+仓库当前可用 Python 3.12 虚拟环境为 `.demo-venv`。首次安装：
+
+```powershell
+Set-Location D:\python-projects\research-copilot
+.\.demo-venv\Scripts\python.exe -m pip install -e .\backend
+Copy-Item .env.example .env
+```
+
+检查 `.env` 后从 backend 启动 API：
+
+```powershell
+Set-Location D:\python-projects\research-copilot\backend
+..\.demo-venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8001
+```
+
+另一个终端验证：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8001/healthz
+Invoke-WebRequest http://127.0.0.1:8001/experimentops
+```
+
+若使用非 Demo 依赖，不要只启动 Uvicorn：还要先迁移、发布 Runbook、启动 Redis/Celery/Qdrant，并以 `/readyz` 为准。
+
+### 16.3 根 Compose 完整栈
+
+```powershell
+Set-Location D:\python-projects\research-copilot
+docker compose config
+docker compose up -d --build
+docker compose ps
+curl.exe -fsS http://127.0.0.1:8001/healthz
+curl.exe -fsS http://127.0.0.1:8001/readyz
+```
+
+查看日志：
+
+```powershell
+docker compose logs --tail=200 runtime-api
+docker compose logs --tail=200 worker
+docker compose logs --tail=200 qdrant
+```
+
+### 16.4 单 VM 的强制启动顺序
+
+在服务器仓库目录创建生产 env，所有示例值必须替换：
+
+```bash
+cp deploy/single-vm/env.example deploy/single-vm/.env
+chmod 600 deploy/single-vm/.env
+docker compose --env-file deploy/single-vm/.env -f deploy/single-vm/compose.yml config
+```
+
+然后严格执行：
+
+```bash
+# 1. 只启动中间件
+docker compose --env-file deploy/single-vm/.env -f deploy/single-vm/compose.yml up -d mysql redis minio minio-init qdrant
+
+# 2. 执行数据库迁移
+docker compose --env-file deploy/single-vm/.env -f deploy/single-vm/compose.yml run --rm migrate
+
+# 3. 离线构建并发布 Runbook alias
+docker compose --env-file deploy/single-vm/.env -f deploy/single-vm/compose.yml run --rm runbook-indexer python -m app.commands.index_runbooks
+
+# 4. 启动 API、Worker 与网关
+docker compose --env-file deploy/single-vm/.env -f deploy/single-vm/compose.yml up -d runtime-api worker gateway
+
+# 5. 验收
+curl -fsS http://127.0.0.1/healthz
+curl -fsS http://127.0.0.1/readyz
+docker compose --env-file deploy/single-vm/.env -f deploy/single-vm/compose.yml ps
+```
+
+在第 3 与第 4 步之间应按部署手册独立检查 `experimentops_runbooks` alias 指向的集合、manifest 和向量维度。`/readyz` 必须显示 database/queue/model/runbook 均 ready。只有 gateway 连接宿主网络；MySQL、Redis、MinIO、Qdrant 不应直接暴露公网端口，Worker 不连 edge 网络。
+
+### 16.5 生产环境关键值
+
+- `AGENT_POLICY=llm`
+- `LLM_REQUIRED=true`
+- `RUNBOOK_REQUIRED=true`
+- `LLM_PROVIDER/LLM_API_BASE/LLM_MODEL/LLM_API_KEY`
+- `RUNBOOK_ALIAS=experimentops_runbooks` 与正确的 BGE-M3 维度
+- MySQL/Redis/Qdrant/MinIO 内网 URL 与强密码
+- 足够强且唯一的 JWT secret、可信代理/host/CORS 配置
+
+密钥只放服务器 `.env`/secret manager，不放 Compose 文件或镜像。修改 embedding 模型或维度后必须重建影子集合并原子切 alias，不能就地混写旧向量。
+
+### 16.6 故障定位决策树
+
+```mermaid
+flowchart TD
+    A["访问失败"] --> H{"/healthz 是否成功"}
+    H -->|否| P["查 gateway/runtime-api 进程、端口、host middleware"]
+    H -->|是| R{"/readyz ready?"}
+    R -->|database unavailable| D["查 MySQL URL/账户/迁移/网络"]
+    R -->|queue unavailable| Q["查 Redis、broker、worker"]
+    R -->|model unavailable| M["查 provider/key/base/model，不输出密钥"]
+    R -->|runbook unavailable| B["查 Qdrant、alias、manifest、维度、payload index"]
+    R -->|全部 ready| I{"调查是否推进"}
+    I -->|pending| O["查 Outbox status/attempts/last_error 与 worker"]
+    I -->|needs_human| L["查 degradation_reason/model_decisions/EvidenceGate"]
+    I -->|awaiting_approval| V["用 approver、最新 version 和幂等键决定"]
+    I -->|SSE 断线| S["带 Last-Event-ID 重连并 GET 详情"]
+```
+
+若宿主没有 Docker daemon，`docker compose config` 仍可验证模板，但 `up/ps/logs` 不能证明运行；必须明确记录该外部限制，不能把配置解析成功写成部署成功。
 
 ## 17. 扩展指南
 
-本章说明如何安全增加工具、Runbook、遥测 Gateway、模型提供商、场景、记忆规则和动作执行器。
+扩展时先确定“新增的是事实读取、知识、模型传输还是写动作”，再选择边界。不要把所有能力都塞进 Agent Prompt。
+
+### 17.1 新增只读工具
+
+1. 在 `tool_registry.py` 创建 `StrictArguments` 子类，枚举/范围明确且 extra forbidden。
+2. 新建 `ToolSpec`：证据类型、成本、风险、前置、超时、阶段、权限、repeat、trust 全部显式。
+3. 在 `experiment_tools.execute_tool()`/真实 Gateway 实现读取，并返回稳定 `ToolObservation`。
+4. 在第 12 章增加 payload 字典，区分 trusted/untrusted。
+5. 更新 CapabilityResolver/SafetyGate/预算/重复测试、Orchestrator 集成和 EvidenceGate（若新结论依赖它）。
+6. 若 IQL 也要使用，必须升级 action schema、features/fingerprint 并拒绝旧 checkpoint。
+
+不可变边界：模型只看到解析后的当前目录；工具不直接写线上；隐藏真值不进入 observation。
+
+### 17.2 新增 Runbook
+
+在 `backend/runbooks/v1` 增 Markdown，并在 catalog 给唯一 ID、title、kind、source、domain/scenario 标签；运行 indexer 生成影子集合，验证 manifest/payload indexes 后切 alias；运行 Runbook 测试和 readiness。内容必须是指导而非伪造的当前事实，版本变更可追溯，旧引用仍能解释。
+
+### 17.3 接真实遥测 Gateway
+
+实现与 `ScenarioGateway` 等价的读接口，但凭证由 server secret 提供；限定租户、实验、时间窗、分页和查询成本；响应转换为稳定业务 Schema，并记录来源/时间/查询 ID。对超时、部分数据、口径版本、延迟和权限拒绝分别建错误类型。先做 shadow/read-only 集成测试，再替换 synthetic 注入。
+
+### 17.4 新增模型提供商
+
+实现/注册 `ProviderProfile`，明确 api base、模型白名单、structured output 模式；复用 `OpenAICompatibleBackend` 时验证 envelope、request ID、429/5xx/4xx 语义；增加配置、readiness、结构 repair 和密钥不落日志测试。不要在失败时引入未声明的 heuristic fallback。
+
+### 17.5 新增 synthetic 场景
+
+在 domain/simulator 增根因族、公开数据与单独 hidden truth；固定 seed/split；确保至少两个可竞争假设；为正常路径、错误动作、EvidenceGate、审批/恢复和泄漏写测试。若 API feedback literal 要支持新根因，同步 Schema。不要用过于明显的单字段泄漏答案。
+
+### 17.6 修改记忆规则
+
+先定义新的 verification/TTL/stability/conflict 语义，再改 `MemoryLifecycle` 与 repository；保留 provenance、semantic_key、revision/indexed_revision、supersedes 链；MySQL 继续是权威，Qdrant 可重建。对过期、重复、升级、冲突、纠正和索引重试逐项测试。
+
+### 17.7 接真实动作执行器
+
+为每个动作定义业务 owner、白名单、所需角色、审批内容、幂等 token、外部 operation ID、超时后对账、补偿/升级、before/after 指标和恢复阈值。实现 Executor 不能被模型直接引用；只接受已批准且 version 匹配的记录。上线前以无影响 sandbox/shadow 证明执行和验证分别可追踪。
+
+### 17.8 扩展完成定义
+
+扩展只有在 Schema、权限、预算/重复、失败状态、持久化/迁移、事件、readiness、观测、测试、部署和本书字段字典全部同步后才算完成。Prompt 文案或单个 happy-path 测试都不是完成证据。
 
 ## 18. 历史/未启用模块附录
 
-本章说明当前未由 `app.main` 装配的 Research Copilot 模块及其与 ExperimentOps 的关系。
+> **边界声明：以下 Research Copilot 代码当前未由 `app.main` 装配。** 它们仍在仓库中，部分拥有丰富实现和测试，但当前默认 FastAPI 入口暴露的是 ExperimentOps。读到类或函数存在，不能推断它已在当前页面、路由、Worker 或生产数据链路生效。
+
+### 18.1 为什么保留这份附录
+
+仓库从通用研究助理演进到 ExperimentOps，留下项目/会话、文档上传、混合检索、长期记忆、MCP 和公开实时工具等模块。这些代码展示了可复用思想，也解释旧 README/命名的来源；但把两套系统混写会导致错误结论，例如声称 ExperimentOps 已支持论文上传、GitHub MCP 或天气搜索。
+
+### 18.2 项目、会话、TODO 与研究运行 API
+
+`backend/app/models.py` 定义旧 API 的 Pydantic 契约：Project、ChatSession、Asset、Todo、TurnScopedRequest、ResearchTask、PlanExecutionStep、QueryRewrite、EvidenceItem、Citation、AnswerQualityReport、MemoryItem、RunResearchResponse 等。`backend/app/db_models.py` 对应 SQLAlchemy 表：projects、chat_sessions、assets、todos、research_runs，以及 working/episodic/semantic memory。
+
+`backend/app/services.py` 是旧系统的大型业务层：组装上下文，重写查询，计划任务，执行 Plan-ReAct-MCP 或 agent loop，混合检索资产，生成带 citation 答案，评价 answer quality，持久化 research run，并异步维护长期记忆。`RunResearchResponse` 的整体是：
+
+| 字段 | 含义 |
+|---|---|
+| `project_id/session_id/sequence_id` | 项目范围的连续会话坐标 |
+| `context` | instruction/session/evidence/task/memory 的 packed context |
+| `plan` | tasks、query rewrite、execution trace、replan 信息 |
+| `retrieval` | 本地证据与来源 |
+| `answer` | 回答、citations、质量报告 |
+| `memory` | 本轮记忆更新 |
+| `trace_id/meta` | 研究链路 ID 和路由元数据 |
+
+与 ExperimentOps 的关系：两者都重视结构化轨迹、引用、记忆和可观测性；但旧链路以“回答研究问题”为终点，没有 ExperimentOps 的 SRM 强制预检、ToolSpec 动态权限、EvidenceGate、审批/恢复状态机和当前表结构。若未来重新启用，应单独设计入口和迁移，不能直接把 `services.py` 视为现行 Service。
+
+### 18.3 资产上传与文档处理
+
+`asset_ingest.py` 接收 `.txt/.md/.markdown/.pdf`，进行编码探测、换行/空行规范化、front matter 处理和 asset type 推断，输出 `ParsedAssetFile(title,asset_type,content,filename)`。`document_processing.py` 可按配置尝试 GROBID、Docling、pypdf，把 PDF 转 Markdown；随后识别标题/页码，按 token 预算生成 parent/child `ChunkRecord`，保留 section path、page range、parent ID 和 source path。
+
+这些机制可为未来 ExperimentOps 事故附件/外部 Runbook ingestion 提供参考，但当前 Runbook 只从受版本控制的 `backend/runbooks/v1/catalog.yaml` 离线发布。当前控制台也没有上传 UI 或 asset API。
+
+### 18.4 通用语义检索与记忆栈
+
+`vector_store.py` 包含 BGE-M3 embedder/reranker、Qdrant 集合与本地模型路径等通用设施；当前 ExperimentOps 的 `BgeM3DenseEncoder` 会延迟复用其中的 embedder，但 Runbook 的 manifest、alias、BM25/RRF 和 readiness 由 `runbook_index.py` 另行治理。
+
+`memory_manager.py`、`semantic_store.py` 与旧 db models 管理 working/episodic/semantic memory，围绕项目、会话、sequence、subject/predicate/object 组织。ExperimentOps 当前权威实现则是 `IncidentMemoryRecord`、`MemoryLifecycle`、`PersistentIncidentMemoryRepository` 和 `QdrantIncidentMemoryIndex`，其 verification、TTL、support、conflict、supersedes、revision 语义不同。不要把旧“长期记忆已写入”翻译成当前事故记忆已 verified。
+
+### 18.5 MCP 客户端和 live tools
+
+`mcp_client.py` 实现 JSON-RPC MCP client、stdio/streamable HTTP transport、initialize、工具/资源/Prompt 分页和调用，并可从设置构造 GitHub MCP。`live_tools.py` 包含规则路由、Open-Meteo 天气和 DuckDuckGo 公开搜索，输出 `LiveToolRoute`、`LiveToolResult` 和证据。
+
+这些能力服务旧 Research Copilot 的通用问题。当前 ExperimentOps `ToolRegistry` 没有 MCP、天气、公网搜索，也不应在事故调查中未经领域权限直接开放。未来若引入，必须先转为受审计 `ToolSpec`，定义输出 trust、租户权限、成本、时间窗和 evidence payload，而不是从旧 router 直接调用。
+
+### 18.6 workflow spec
+
+`specs/workflows/research-copilot.yaml` 描述一个声明式旧流程：resolve_project → pack_context → plan_research → retrieve_evidence → synthesize_answer → persist_memory → emit_result；输入是 project_id/user_query/asset_ids/session_id，输出 answer/citations/memory_updates/trace_id。
+
+当前 `app.main` 没有加载这个 YAML，ExperimentOps 也不是固定按这些节点执行。它的用途是历史合同和未来 workflow shell 参考，不是当前 Orchestrator 配置文件。
+
+### 18.7 可复用与不可直接复用清单
+
+| 可复用思想/组件 | 需要重新治理的部分 |
+|---|---|
+| PDF 多解析器、parent/child chunk、页码 citation | 文件权限、恶意文档、Runbook 发布审批、manifest |
+| BGE-M3/Reranker 封装 | 模型版本/维度、离线缓存、Qdrant alias/readiness |
+| MCP transport | 工具白名单、凭证域、Prompt injection、审计与预算 |
+| 项目/会话上下文压缩 | Experiment/Investigation 身份、证据 trust、24k 预算 |
+| working/episodic/semantic 分类 | 当前 verification/TTL/conflict/supersedes 生命周期 |
+| answer citations 和 quality report | EvidenceGate 的强制预检、反证和动作验证 |
+
+若要重新装配任何历史模块，先写 ADR/设计、入口和数据迁移方案，再以 TDD 接入；不要因为文件已存在就把它加到当前生产声明。
 
 ## 19. 术语表与源码索引
 
-本章提供术语、概念到源码/测试的双向索引以及继续学习路径。
+### 19.1 业务与 Agent 术语
+
+| 术语 | 定义 |
+|---|---|
+| Experiment/Variant | 受控实验及 control/treatment 变体 |
+| Alert | 指标异常触发的调查入口 |
+| Investigation | 从 pending 到终态的持久聚合，不只是一次模型调用 |
+| Preflight | 业务归因前强制的实验摘要与 SRM 数据质量检查 |
+| SRM | Sample Ratio Mismatch，实际分流比例与预期不一致 |
+| Planner | 在动态只读能力中选择下一步或请求终结的结构化决策器 |
+| Finalizer | 基于 Evidence IDs 提出根因、正反证、动作和验证计划 |
+| EvidenceGate | Finalizer 之后的确定性证据充分性/一致性门 |
+| `needs_human` | 不能安全自动定论，保留轨迹并要求人工接管；不是普通成功 |
+
+### 19.2 检索、持久化和运维术语
+
+| 术语 | 定义 |
+|---|---|
+| Dense/Sparse | 语义稠密向量与 BM25/词项稀疏向量 |
+| RRF | Reciprocal Rank Fusion，融合多路排名而非直接比较原始分数 |
+| Runbook alias | 指向已验证 Qdrant 物理集合的稳定逻辑名称 |
+| manifest | 记录内容 hash、模型、维度、版本、词表和数量的索引合同 |
+| citation | 可追溯到文档路径和 chunk 的引用，不是置信度 |
+| incident memory | 带 verification/provenance/TTL/conflict 的历史先验 |
+| Transactional Outbox | 业务写入和待发布事件同事务，后台至少一次派发 |
+| lease | Worker 对 Outbox 的短期处理权；过期可恢复 |
+| idempotency | 重复请求/投递产生同一业务结果 |
+| optimistic lock | 客户端提交 expected_version，防止旧快照覆盖新状态 |
+| readiness | 所需依赖是否足以接流量；不同于进程 health |
+
+### 19.3 概念到源码与测试
+
+| 想学习的概念 | 首要源码 | 代表测试 |
+|---|---|---|
+| 应用装配与 API | `app/main.py`, `app/experiment_main.py`, `app/experiment_schemas.py` | `test_default_entrypoint.py`, `test_experiment_api.py` |
+| Agent 状态/权限 | `app/investigation_ledger.py`, `app/tool_registry.py` | `test_investigation_ledger.py`, `test_tool_registry.py` |
+| LLM Planner/Finalizer | `app/adaptive_orchestrator.py`, `app/model_backend.py` | `test_adaptive_orchestrator.py`, `test_model_backend.py` |
+| 上下文与证据 | `app/agent_context.py`, `app/investigation_agent.py` | `test_agent_context.py`, `test_adaptive_orchestrator.py` |
+| 工具 payload | `app/experiment_tools.py`, `app/experiment_data.py` | `test_experiment_agent.py` |
+| Runbook 发布/查询 | `app/runbook_index.py`, `app/commands/index_runbooks.py` | `test_runbook_index.py` |
+| 事故记忆 | `app/incident_memory.py`, `app/persistent_memory.py`, `app/memory_index.py` | `test_incident_memory.py`, `test_persistent_memory.py` |
+| DB 与异步 | `app/experiment_store.py`, `app/outbox.py`, `app/celery_worker.py` | `test_async_lifecycle_integration.py` |
+| SSE | `app/event_stream.py`, `app/experiment_main.py` | `test_event_stream.py`, `test_async_lifecycle_integration.py` |
+| 审批/恢复 | `app/investigation_service.py`, `app/action_executor.py` | `test_async_lifecycle_integration.py` |
+| readiness/观测 | `app/readiness.py`, `app/observability.py` | `test_readiness.py` |
+| SFT/DPO 对齐 | `experiments/tool_use_alignment/` | `test_tool_use_alignment.py` |
+| IQL | `app/agentic_rl.py`, `experiments/agentic_rl/offline.py`, `backend/scripts/train_iql.py` | `test_agentic_rl.py` |
+| 部署 | `deploy/single-vm/compose.yml`, 两份部署手册 | `test_single_vm_deployment.py` |
+
+### 19.4 常见问题到阅读路径
+
+| 问题 | 先读 | 再验证 |
+|---|---|---|
+| 用户点击调查后立即得到什么？ | 6、7、12 章 | 创建 API 与 async lifecycle 测试 |
+| 模型为什么不能随便调工具？ | 8 章 | ToolRegistry/SafetyGate 测试 |
+| Runbook 和证据有何不同？ | 9 章 | Runbook index 与 EvidenceGate 测试 |
+| 为什么 API 202 后任务不丢？ | 10 章 | Outbox 集成测试 |
+| 为什么批准不等于恢复？ | 11 章 | action/recovery 生命周期测试 |
+| 某字段在哪里生成？ | 12 章 | 对应 Schema/ORM/Service |
+| SFT/DPO/IQL 会改生产权限吗？ | 13 章 | alignment/IQL compatibility 测试 |
+| `/healthz` 成功但不可用怎么办？ | 14、16 章 | `/readyz` checks 与部署日志 |
+| 如何安全增加能力？ | 17 章 | 扩展对应的合同与集成测试 |
+| 旧 Research Copilot 代码是否在线？ | 18 章 | 检查 `app.main` imports/routes |
+
+### 19.5 事实优先级与继续学习
+
+遇到冲突时依次相信：当前源码和迁移 → 当前测试 → Compose/env 模板 → ADR/设计 → 本书 → 历史文档与评估 artifact。建议按 1–7 章跑一遍 UI，再按 8–12 章跟一次 Android 调查的对象变化，接着执行第 15 章测试，最后用第 16 章在隔离环境装完整栈。
+
+本书的完整性目标是让你能回答“入口是什么、每一步输入输出是什么、为什么安全退出、状态存在哪里、如何验证和扩展”。它不是线上准确率证明，也不替代部署环境的真实验收。

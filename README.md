@@ -143,11 +143,13 @@ The detailed API sequence is in [the user manual](docs/user-manual.md). Full Lin
 Alignment scripts validate Planner and Finalizer schema data by default. Training is opt-in and produces artifacts outside runtime code. IQL schema validation is also the default; actual training requires an explicit flag and a compatible checkpoint schema. No training command changes runtime safety boundaries.
 
 ```bash
+python experiments/tool_use_alignment/generate_data.py --seed 42 --validate
+python experiments/tool_use_alignment/evaluate.py
 cd backend
-python scripts/train_sft_lora.py --dry-run
-python scripts/train_dpo.py --dry-run
-python scripts/train_iql.py --dry-run
+python -m scripts.train_iql
 ```
+
+The first two commands generate and validate schema-aligned SFT/DPO records without training. The IQL command is also a schema-only dry run unless `--train` is supplied. Optional model training uses `experiments/tool_use_alignment/train_sft.py` and `train_dpo.py` explicitly after installing `backend[training]`.
 
 See [the technical learning reference](docs/project-technical-reference.md) for dataset fields, rejection reasons, state encoding, masks, and checkpoint compatibility.
 
