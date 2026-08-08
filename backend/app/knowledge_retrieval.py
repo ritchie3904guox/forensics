@@ -69,6 +69,8 @@ def overlap_reranker(query: str, passages: list[str]) -> list[float]:
 
 
 class HybridKnowledgeIndex:
+    """Injected in-memory retrieval used by tests, mocks, and historical baselines."""
+
     def __init__(
         self,
         *,
@@ -168,80 +170,19 @@ class HybridKnowledgeIndex:
 
 
 def generate_synthetic_knowledge() -> list[KnowledgeDocument]:
-    base = {"doc_type": "runbook", "product": "experimentops"}
+    from app.runbook_index import load_runbooks
+
     return [
         KnowledgeDocument(
-            id="runbook_android_payment",
-            title="Android 发布后支付转化异常排查",
-            text=(
-                "先按平台和 App 版本切片，确认异常是否集中在 Android，并核对异常开始时间。\n"
-                "查询最近六小时发布记录、支付错误与用户反馈；发布时间一致且 iOS 正常时，可形成客户端回归假设。\n"
-                "回滚版本属于高风险动作，必须经过人工审批。执行后继续观察支付成功率和错误率，恢复后才能关闭调查。"
-            ),
-            tags={**base, "domain": "payment", "scenario": "android_release"},
-            version="2026.08.1",
-            source="repository_generated",
-        ),
-        KnowledgeDocument(
-            id="runbook_inventory",
-            title="促销库存耗尽排查",
-            text=(
-                "当加购正常但下单或支付突然下降时，检查促销 SKU 的可售库存和锁库存失败。\n"
-                "对照活动开始时间、库存耗尽时间与漏斗断点，避免把供给问题误判为实验策略问题。\n"
-                "暂停实验变体必须人工审批，并在补库存或暂停后验证下单漏斗恢复。"
-            ),
-            tags={**base, "domain": "inventory", "scenario": "inventory_depletion"},
-            version="2026.08.1",
-            source="repository_generated",
-        ),
-        KnowledgeDocument(
-            id="runbook_srm",
-            title="实验分流比例异常 SRM 排查",
-            text=(
-                "在分析转化差异前先执行样本比例失配检验，比较实际 A/B 人数与预期分配。\n"
-                "SRM 显著时优先检查分流配置、互斥层、曝光去重和客户端分组逻辑，不继续做业务归因。\n"
-                "修复分流后重新开始有效观测窗口，旧窗口只保留为审计证据。"
-            ),
-            tags={**base, "domain": "allocation", "scenario": "srm"},
-            version="2026.08.1",
-            source="repository_generated",
-        ),
-        KnowledgeDocument(
-            id="runbook_telemetry",
-            title="埋点与指标口径异常排查",
-            text=(
-                "业务底层成功量稳定而实验指标下降时，核对埋点投递率、消费延迟和指标定义版本。\n"
-                "埋点丢失是数据质量问题，不能直接触发暂停实验或回滚业务版本。\n"
-                "修复后通过补数结果与原始支付网关计数交叉验证。"
-            ),
-            tags={**base, "domain": "telemetry", "scenario": "telemetry_loss"},
-            version="2026.08.1",
-            source="repository_generated",
-        ),
-        KnowledgeDocument(
-            id="runbook_channel_mix",
-            title="渠道流量结构变化排查",
-            text=(
-                "按渠道切片比较流量占比和渠道内转化率，区分渠道质量下降与流量结构迁移。\n"
-                "检查投放计划、联盟流量和定向策略在异常窗口是否改变。\n"
-                "调整渠道前保存基线，并以相同用户口径验证结构恢复。"
-            ),
-            tags={**base, "domain": "acquisition", "scenario": "channel_mix"},
-            version="2026.08.1",
-            source="repository_generated",
-        ),
-        KnowledgeDocument(
-            id="metric_payment_conversion",
-            title="支付转化率指标定义",
-            text=(
-                "支付转化率定义为实验曝光用户中完成支付的去重用户占比。\n"
-                "实验分析使用首次曝光归组，支付事件允许二十四小时归因窗口。\n"
-                "指标版本变更必须记录生效时间，诊断时不得混用不同定义。"
-            ),
-            tags={"doc_type": "metric_definition", "product": "experimentops", "domain": "payment"},
-            version="2026.08.1",
-            source="repository_generated",
-        ),
+            id=document.id,
+            title=document.title,
+            text=document.content,
+            tags={"doc_type": document.kind, **document.tags},
+            version=document.version,
+            source=document.source,
+            synthetic=False,
+        )
+        for document in load_runbooks()
     ]
 
 

@@ -1,0 +1,57 @@
+schema_version: 1
+version: "2026.08.1"
+documents:
+  - id: runbook_android_payment
+    file: android-payment.md
+    title: Android 发布后支付转化异常排查
+    kind: runbook
+    source: repository
+    tags:
+      product: experimentops
+      domain: payment
+      scenario: android_release
+  - id: runbook_inventory
+    file: inventory-depletion.md
+    title: 促销库存耗尽排查
+    kind: runbook
+    source: repository
+    tags:
+      product: experimentops
+      domain: inventory
+      scenario: inventory_depletion
+  - id: runbook_srm
+    file: sample-ratio-mismatch.md
+    title: 实验分流比例异常 SRM 排查
+    kind: runbook
+    source: repository
+    tags:
+      product: experimentops
+      domain: allocation
+      scenario: srm
+  - id: runbook_telemetry
+    file: telemetry-quality.md
+    title: 埋点与指标口径异常排查
+    kind: runbook
+    source: repository
+    tags:
+      product: experimentops
+      domain: telemetry
+      scenario: telemetry_loss
+  - id: runbook_channel_mix
+    file: channel-mix.md
+    title: 渠道流量结构变化排查
+    kind: runbook
+    source: repository
+    tags:
+      product: experimentops
+      domain: acquisition
+      scenario: channel_mix
+  - id: metric_payment_conversion
+    file: payment-conversion-metric.md
+    title: 支付转化率指标定义
+    kind: metric_definition
+    source: repository
+    tags:
+      product: experimentops
+      domain: payment
+      scenario: metric_definition

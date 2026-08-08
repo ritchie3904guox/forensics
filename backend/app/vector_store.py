@@ -214,13 +214,24 @@ class StubVectorStore:
 
 
 class BgeM3Embedder:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        model_name: str | None = None,
+        model_dir: Path | None = None,
+        device: str | None = None,
+        batch_size: int | None = None,
+        max_length: int | None = None,
+    ) -> None:
         import torch
         from transformers import AutoModel, AutoTokenizer
 
-        model_path = ensure_model_snapshot(settings.embedding_model, settings.embedding_model_dir)
+        self.model_name = model_name or settings.embedding_model
+        self.batch_size = batch_size or settings.embedding_batch_size
+        self.max_length = max_length or settings.embedding_max_length
+        model_path = ensure_model_snapshot(self.model_name, model_dir or settings.embedding_model_dir)
         self.torch = torch
-        self.device = resolve_device(settings.embedding_device.lower(), torch)
+        self.device = resolve_device((device or settings.embedding_device).lower(), torch)
         self.tokenizer = AutoTokenizer.from_pretrained(model_path, use_fast=True)
         self.model = AutoModel.from_pretrained(model_path)
         self.model.to(self.device)
@@ -230,13 +241,13 @@ class BgeM3Embedder:
         if not texts:
             return []
         vectors: list[list[float]] = []
-        for start in range(0, len(texts), settings.embedding_batch_size):
-            batch_texts = texts[start : start + settings.embedding_batch_size]
+        for start in range(0, len(texts), self.batch_size):
+            batch_texts = texts[start : start + self.batch_size]
             batch = self.tokenizer(
                 batch_texts,
                 padding=True,
                 truncation=True,
-                max_length=settings.embedding_max_length,
+                max_length=self.max_length,
                 return_tensors="pt",
             )
             batch = {key: value.to(self.device) for key, value in batch.items()}

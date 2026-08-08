@@ -28,6 +28,13 @@ class ExperimentOpsSettings(BaseModel):
     agent_policy: str = os.getenv("AGENT_POLICY", "llm")
     iql_checkpoint: Path = Path(os.getenv("IQL_CHECKPOINT", "artifacts/iql/policy.pt"))
     redis_url: str = os.getenv("REDIS_URL", "redis://redis:6379/0")
+    qdrant_url: str = os.getenv("QDRANT_URL", "http://qdrant:6333")
+    runbook_alias: str = os.getenv("RUNBOOK_ALIAS", "experimentops_runbooks")
+    runbook_required: bool = Field(default_factory=lambda: env_bool("RUNBOOK_REQUIRED", True))
+    runbook_dense_model: str = os.getenv("RUNBOOK_DENSE_MODEL", os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"))
+    runbook_dense_dimension: int = int(
+        os.getenv("RUNBOOK_DENSE_DIMENSION", os.getenv("EMBEDDING_DIMENSION", "1024"))
+    )
     llm_required: bool = Field(default_factory=lambda: env_bool("LLM_REQUIRED", True))
     llm_provider: str = os.getenv("LLM_PROVIDER", "deepseek")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")

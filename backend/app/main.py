@@ -19,4 +19,8 @@ app = create_experiment_app(
     llm_timeout_seconds=settings.llm_timeout_seconds,
     llm_max_transport_retries=settings.llm_max_transport_retries,
     redis_url=settings.redis_url,
+    qdrant_url=settings.qdrant_url,
+    runbook_alias=settings.runbook_alias,
+    runbook_required=settings.runbook_required,
+    runbook_dense_dimension=settings.runbook_dense_dimension,
 )

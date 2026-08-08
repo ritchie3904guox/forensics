@@ -41,6 +41,14 @@ class StaticProbe:
         return self.report
 
 
+class StaticDependencyReadiness:
+    def __init__(self, status: str):
+        self._status = status
+
+    def status(self) -> str:
+        return self._status
+
+
 def test_demo_readiness_requires_database_but_not_queue(tmp_path: Path) -> None:
     store = ExperimentStore(f"sqlite:///{(tmp_path / 'ready.db').as_posix()}")
     store.init_schema()
@@ -49,7 +57,12 @@ def test_demo_readiness_requires_database_but_not_queue(tmp_path: Path) -> None:
     report = probe.check()
 
     assert report.ready is True
-    assert report.checks == {"database": "ready", "queue": "not_required", "model": "not_required"}
+    assert report.checks == {
+        "database": "ready",
+        "queue": "not_required",
+        "model": "not_required",
+        "runbook": "not_required",
+    }
 
 
 def test_non_demo_readiness_checks_and_closes_queue_client(tmp_path: Path) -> None:
@@ -66,7 +79,12 @@ def test_non_demo_readiness_checks_and_closes_queue_client(tmp_path: Path) -> No
     report = probe.check()
 
     assert report.ready is True
-    assert report.checks == {"database": "ready", "queue": "ready", "model": "not_required"}
+    assert report.checks == {
+        "database": "ready",
+        "queue": "ready",
+        "model": "not_required",
+        "runbook": "not_required",
+    }
     assert client.closed is True
 
 
@@ -83,7 +101,12 @@ def test_non_demo_readiness_reports_queue_failure_without_error_details(tmp_path
     report = probe.check()
 
     assert report.ready is False
-    assert report.checks == {"database": "ready", "queue": "unavailable", "model": "not_required"}
+    assert report.checks == {
+        "database": "ready",
+        "queue": "unavailable",
+        "model": "not_required",
+        "runbook": "not_required",
+    }
     assert "secret" not in str(report)
 
 
@@ -142,6 +165,23 @@ def test_valid_required_model_configuration_is_ready(tmp_path: Path) -> None:
 
     assert report.ready is True
     assert report.checks["model"] == "ready"
+
+
+def test_required_runbook_index_controls_readiness(tmp_path: Path) -> None:
+    store = ExperimentStore(f"sqlite:///{(tmp_path / 'runbook-ready.db').as_posix()}")
+    store.init_schema()
+    probe = ReadinessProbe(
+        store,
+        redis_url="",
+        require_queue=False,
+        require_runbook=True,
+        runbook_readiness=StaticDependencyReadiness("unavailable"),
+    )
+
+    report = probe.check()
+
+    assert report.ready is False
+    assert report.checks["runbook"] == "unavailable"
 
 
 async def test_default_app_policy_requires_model_configuration_for_readiness(tmp_path: Path) -> None:

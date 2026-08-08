@@ -38,6 +38,7 @@ from app.model_backend import ModelBackend, ModelBackendConfig
 from app.outbox import OutboxDispatcher
 from app.policy_runtime import InvestigationPolicyRouter
 from app.readiness import ReadinessProbe, ReadinessReport
+from app.runbook_index import RunbookIndexReadiness, qdrant_client
 from app.observability import (
     APPROVAL_DECISIONS,
     INVESTIGATIONS,
@@ -69,6 +70,10 @@ def create_experiment_app(
     llm_max_transport_retries: int = 2,
     model_backend: ModelBackend | None = None,
     redis_url: str = "",
+    qdrant_url: str = "http://qdrant:6333",
+    runbook_alias: str = "experimentops_runbooks",
+    runbook_required: bool = False,
+    runbook_dense_dimension: int = 1024,
     auto_create_schema: bool | None = None,
     synthetic_seed_on_start: bool | None = None,
     readiness_probe: ReadinessProbeLike | None = None,
@@ -96,12 +101,23 @@ def create_experiment_app(
     )
     investigation_service = InvestigationService(store, policy_router=policy_router)
     outbox_dispatcher = OutboxDispatcher(store, investigation_service)
+    resolved_runbook_readiness = (
+        RunbookIndexReadiness(
+            client=qdrant_client(qdrant_url, timeout=1.0),
+            alias=runbook_alias,
+            expected_dense_dimension=runbook_dense_dimension,
+        )
+        if runbook_required
+        else None
+    )
     resolved_readiness_probe = readiness_probe or ReadinessProbe(
         store,
         redis_url=redis_url,
         require_queue=not demo_mode,
         require_model=llm_required and agent_policy == "llm",
         model_config=model_config,
+        require_runbook=runbook_required,
+        runbook_readiness=resolved_runbook_readiness,
     )
     bearer = HTTPBearer(auto_error=False)
     should_seed_synthetic_data = demo_mode if synthetic_seed_on_start is None else synthetic_seed_on_start

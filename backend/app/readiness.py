@@ -18,6 +18,10 @@ class RedisClient(Protocol):
 RedisFactory = Callable[..., RedisClient]
 
 
+class DependencyReadiness(Protocol):
+    def status(self) -> str: ...
+
+
 @dataclass(frozen=True)
 class ReadinessReport:
     ready: bool
@@ -35,6 +39,8 @@ class ReadinessProbe:
         require_model: bool = False,
         model_config: ModelBackendConfig | None = None,
         provider_registry: ProviderRegistry | None = None,
+        require_runbook: bool = False,
+        runbook_readiness: DependencyReadiness | None = None,
     ):
         self.store = store
         self.redis_url = redis_url
@@ -43,11 +49,14 @@ class ReadinessProbe:
         self.require_model = require_model
         self.model_config = model_config
         self.provider_registry = provider_registry or ProviderRegistry.with_defaults()
+        self.require_runbook = require_runbook
+        self.runbook_readiness = runbook_readiness
 
     def check(self) -> ReadinessReport:
         checks = {"database": self._database_status()}
         checks["queue"] = self._queue_status() if self.require_queue else "not_required"
         checks["model"] = self._model_status() if self.require_model else "not_required"
+        checks["runbook"] = self._runbook_status() if self.require_runbook else "not_required"
         return ReadinessReport(
             ready=all(status in {"ready", "not_required"} for status in checks.values()),
             checks=checks,
@@ -59,6 +68,11 @@ class ReadinessProbe:
         except Exception:
             return "unavailable"
         return "ready"
+
+    def _runbook_status(self) -> str:
+        if self.runbook_readiness is None:
+            return "unavailable"
+        return self.runbook_readiness.status()
 
     def _model_status(self) -> str:
         if self.model_config is None:

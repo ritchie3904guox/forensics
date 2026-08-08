@@ -43,9 +43,9 @@ def test_default_synthetic_knowledge_has_versioned_provenance_and_reranking() ->
     results = index.search("实验分流比例显著偏离预期 SRM", filters={"doc_type": "runbook"})
 
     assert results[0].document.id == "runbook_srm"
-    assert results[0].document.synthetic is True
+    assert results[0].document.synthetic is False
     assert results[0].document.version
-    assert results[0].document.source == "repository_generated"
+    assert results[0].document.source == "repository"
     assert results[0].rerank_score is not None
 
 

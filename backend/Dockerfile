@@ -19,6 +19,7 @@ RUN mkdir -p /app/app && \
     rm -rf /app/app
 
 COPY backend/app /app/app
+COPY backend/runbooks /app/runbooks
 COPY backend/alembic.ini /app/alembic.ini
 COPY backend/alembic /app/alembic
 
