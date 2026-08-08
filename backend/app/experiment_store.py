@@ -73,6 +73,7 @@ class InvestigationRecord(ExperimentBase):
     alert_id: Mapped[str] = mapped_column(ForeignKey("experiment_alerts.id", ondelete="CASCADE"), index=True)
     created_by: Mapped[str] = mapped_column(ForeignKey("experiment_users.id"))
     status: Mapped[str] = mapped_column(String(32), default="pending")
+    reasoning_phase: Mapped[str] = mapped_column(String(32), default="preflight", nullable=False)
     policy: Mapped[str] = mapped_column(String(24), default="heuristic")
     policy_used: Mapped[str] = mapped_column(String(24), default="heuristic")
     degraded: Mapped[bool] = mapped_column(default=False)
@@ -96,8 +97,53 @@ class EvidenceRecord(ExperimentBase):
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
     investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
     evidence_type: Mapped[str] = mapped_column(String(40))
+    source_type: Mapped[str] = mapped_column(String(40), default="legacy", nullable=False)
+    action_name: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    action_arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    observation: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
     summary: Mapped[str] = mapped_column(String(1000))
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class HypothesisRecord(ExperimentBase):
+    __tablename__ = "investigation_hypotheses"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
+    code: Mapped[str] = mapped_column(String(100), nullable=False)
+    statement: Mapped[str] = mapped_column(String(1000), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    source_decision_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class ModelDecisionRecord(ExperimentBase):
+    __tablename__ = "investigation_model_decisions"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
+    decision_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    current_focus: Mapped[str] = mapped_column(String(1000), nullable=False)
+    reason_summary: Mapped[str] = mapped_column(String(2000), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    tool_arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    expected_signal: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
+    supporting_evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    conflicting_evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class ContextSnapshotRecord(ExperimentBase):
+    __tablename__ = "investigation_context_snapshots"
+    __table_args__ = (UniqueConstraint("investigation_id", "sequence", name="uq_investigation_context_sequence"),)
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id", ondelete="CASCADE"), index=True)
+    decision_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    sequence: Mapped[int] = mapped_column(nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
@@ -286,6 +332,9 @@ class ExperimentStore:
                 ActionExecutionRecord,
                 ApprovalRequestRecord,
                 InvestigationStepRecord,
+                ContextSnapshotRecord,
+                ModelDecisionRecord,
+                HypothesisRecord,
                 EvidenceRecord,
                 InvestigationFeedbackRecord,
                 IdempotencyRecord,
