@@ -23,6 +23,7 @@ data/
 experiment_ops.db
 backend/experiment_ops.db
 backend/artifacts/iql/*.pt
+artifacts/benchmarks/
 .codex
 
 # Local SFT/DPO experiment artifacts
