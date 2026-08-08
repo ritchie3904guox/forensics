@@ -5,6 +5,7 @@ import pytest
 from app.experiment_domain import ScenarioType
 from app.experiment_statistics import compare_conversion_rates, sample_ratio_test
 from app.experiment_tools import ScenarioGateway, execute_tool, tool_catalog
+from app.tool_registry import ToolArgumentError
 from app.simulator import generate_scenario
 
 
@@ -63,7 +64,7 @@ def test_unknown_tool_and_dimension_are_rejected() -> None:
 
     with pytest.raises(ValueError, match="Unknown tool"):
         execute_tool(gateway, "delete_experiment", {})
-    with pytest.raises(ValueError, match="Unsupported dimension"):
+    with pytest.raises(ToolArgumentError, match="Invalid arguments for slice_metrics"):
         execute_tool(gateway, "slice_metrics", {"dimension": "secret_label"})
 
 

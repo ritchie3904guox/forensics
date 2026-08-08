@@ -2,37 +2,22 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from enum import StrEnum
 from typing import Any
 
 from app.experiment_domain import SyntheticScenario
 from app.experiment_tools import ScenarioGateway, ToolObservation, execute_tool
+from app.tool_registry import InvestigationAuditPhase, default_tool_registry
 
 
-class InvestigationPhase(StrEnum):
-    TRIAGE = "triage"
-    DATA_QUALITY = "data_quality"
-    SEGMENTATION = "segmentation"
-    CORRELATION = "correlation"
-    RESOLUTION = "resolution"
-
-
-_PHASE_TOOLS = {
-    InvestigationPhase.TRIAGE: {"get_experiment_summary"},
-    InvestigationPhase.DATA_QUALITY: {"check_sample_ratio"},
-    InvestigationPhase.SEGMENTATION: {"slice_metrics"},
-    InvestigationPhase.CORRELATION: {
-        "list_recent_releases",
-        "search_user_feedback",
-        "check_business_events",
-        "search_runbooks",
-    },
-    InvestigationPhase.RESOLUTION: set(),
-}
+InvestigationPhase = InvestigationAuditPhase
 
 
 def tools_for_phase(phase: InvestigationPhase) -> set[str]:
-    return set(_PHASE_TOOLS[phase])
+    return {
+        spec.name
+        for spec in default_tool_registry().catalog()
+        if spec.model_callable and spec.read_only and phase in spec.phase_tags
+    }
 
 
 @dataclass(frozen=True)

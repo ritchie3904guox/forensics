@@ -15,7 +15,10 @@ from app.simulator import generate_scenario, generate_scenario_suite
 
 
 def test_each_phase_exposes_only_its_minimum_tool_set() -> None:
-    assert tools_for_phase(InvestigationPhase.TRIAGE) == {"get_experiment_summary"}
+    assert tools_for_phase(InvestigationPhase.TRIAGE) == {
+        "get_experiment_summary",
+        "query_funnel_metrics",
+    }
     assert tools_for_phase(InvestigationPhase.DATA_QUALITY) == {"check_sample_ratio"}
     assert tools_for_phase(InvestigationPhase.SEGMENTATION) == {"slice_metrics"}
     assert tools_for_phase(InvestigationPhase.CORRELATION) == {

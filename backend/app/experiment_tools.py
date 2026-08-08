@@ -6,15 +6,7 @@ from typing import Any
 from app.experiment_domain import SyntheticScenario
 from app.knowledge_retrieval import HybridKnowledgeIndex, build_default_knowledge_index
 from app.experiment_statistics import compare_conversion_rates, sample_ratio_test
-
-
-@dataclass(frozen=True)
-class ToolSpec:
-    name: str
-    description: str
-    evidence_type: str
-    cost: float
-    read_only: bool = True
+from app.tool_registry import ToolSpec, default_tool_registry, tool_catalog
 
 
 @dataclass(frozen=True)
@@ -26,20 +18,7 @@ class ToolObservation:
     cost: float
 
 
-_SPECS = (
-    ToolSpec("get_experiment_summary", "Read experiment variants and primary metric", "metric", 0.5),
-    ToolSpec("query_funnel_metrics", "Compare control and treatment funnel totals", "metric", 1.0),
-    ToolSpec("slice_metrics", "Read metric slices for an allowed dimension", "segment", 1.0),
-    ToolSpec("check_sample_ratio", "Run a sample-ratio mismatch test", "allocation", 0.5),
-    ToolSpec("list_recent_releases", "List recent release events", "release", 0.5),
-    ToolSpec("search_user_feedback", "Search recent synthetic feedback", "feedback", 1.0),
-    ToolSpec("check_business_events", "List allocation, telemetry, channel, and inventory events", "business_event", 0.75),
-    ToolSpec("search_runbooks", "Read operational diagnostic guidance", "runbook", 0.5),
-)
-
-
-def tool_catalog() -> tuple[ToolSpec, ...]:
-    return _SPECS
+_SPECS = tool_catalog()
 
 
 class ScenarioGateway:
@@ -83,9 +62,10 @@ def _observation(action: str, evidence_type: str, summary: str, payload: dict[st
 
 
 def execute_tool(gateway: ScenarioGateway, action: str, arguments: dict[str, Any]) -> ToolObservation:
-    known = {spec.name for spec in _SPECS}
-    if action not in known:
+    spec = default_tool_registry().get(action)
+    if spec is None:
         raise ValueError(f"Unknown tool: {action}")
+    arguments = spec.validate_arguments(arguments)
     if action in {"get_experiment_summary", "query_funnel_metrics"}:
         payload = gateway.experiment_summary()
         return _observation(action, "metric", "Compared control and treatment funnel metrics.", payload)
