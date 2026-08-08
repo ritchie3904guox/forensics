@@ -64,6 +64,9 @@ def test_single_vm_networks_and_runtime_flags_match_security_boundary() -> None:
     assert set(services["redis"]["networks"]) == {"backend"}
     assert services["runtime-api"]["environment"]["DEMO_MODE"] == "false"
     assert services["runtime-api"]["environment"]["SYNTHETIC_SEED_ON_START"] == "true"
+    assert services["runtime-api"]["environment"]["AGENT_POLICY"] == "llm"
+    assert services["runtime-api"]["environment"]["LLM_REQUIRED"] == "true"
+    assert services["runtime-api"]["environment"]["RUNBOOK_REQUIRED"] == "true"
 
 
 def test_nginx_preserves_sse_and_hides_metrics() -> None:
@@ -87,6 +90,14 @@ def test_operations_scripts_prefer_persistent_config_and_avoid_volume_deletion()
     assert all("/etc/experimentops/single-vm.env" in content for content in scripts.values())
     assert "gateway nginx -t" in scripts["deploy.sh"]
     assert "MODEL_DIR" in scripts["deploy.sh"]
+    deploy_order = [
+        scripts["deploy.sh"].index("up -d mysql redis minio minio-init qdrant"),
+        scripts["deploy.sh"].index("run --rm migrate"),
+        scripts["deploy.sh"].index("python -m app.commands.index_runbooks"),
+        scripts["deploy.sh"].index("/collections/$(env_value RUNBOOK_ALIAS)"),
+        scripts["deploy.sh"].index("up -d runtime-api worker gateway"),
+    ]
+    assert deploy_order == sorted(deploy_order)
     assert "/var/backups/experimentops" in scripts["backup-mysql.sh"]
     assert "down -v" not in "\n".join(scripts.values())
     assert "--single-transaction" in scripts["backup-mysql.sh"]
@@ -102,13 +113,14 @@ def test_host_check_and_runbook_cover_access_and_end_to_end_acceptance() -> None
     assert '"$BaseUrl/readyz"' in host_check
     ordered_sections = [
         "### 9.1 在宿主机冻结并验证发布版本",
-        "### 9.2 生成带版本号和校验值的发布包",
-        "### 9.5 把发布包传输并校验到 VM",
-        "### 9.9 构建镜像并启动完整服务栈",
-        "### 9.11 配置 Windows 名称解析并执行宿主机验收",
-        "### 9.12 完成登录、Agent、审批和恢复验证闭环",
-        "### 9.13 验收 SSE 及断线续传",
-        "### 9.15 创建并核验 MySQL 备份",
+        "### 9.2 打包并生成校验值",
+        "### 9.5 传输并校验发布包",
+        "### 9.9 只启动中间件",
+        "### 9.13 启动 API、Worker 和 Nginx",
+        "### 9.15 从宿主机访问",
+        "### 9.16 验收 LLM 调查闭环",
+        "### 9.17 验收 SSE 断线续传",
+        "### 9.19 创建并核验 MySQL 备份",
     ]
     positions = [runbook.index(section) for section in ordered_sections]
 

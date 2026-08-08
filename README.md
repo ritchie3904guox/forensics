@@ -2,270 +2,206 @@
 
 English | [简体中文](README.zh-CN.md)
 
-ExperimentOps Agent is an auditable incident-investigation and response system for growth experiments. When an A/B-test metric drops, the agent checks whether the anomaly is statistically meaningful, selects bounded diagnostic tools, collects independent evidence, proposes a root cause, requests approval for risky actions, and verifies recovery after execution.
+ExperimentOps Agent is an auditable, LLM-first investigation service for online-experiment incidents. A planner chooses the next read-only observation from a governed tool registry, the system records evidence and hypotheses, and a separate finalizer either proposes a guarded action or returns `needs_human`. The production path requires an available model and a validated offline Runbook index; model or evidence failures never silently switch to a heuristic diagnosis.
 
-The repository does not depend on private company data. Its default checkout funnel, operational events, runbooks, and hidden evaluation labels are generated deterministically and are always identified as **synthetic data**.
+## What it solves
 
-## The concrete problem
+When an experiment alert fires, analysts normally move among metrics, segments, event funnels, logs, traces, deployment metadata, data-quality checks, inventory signals, and Runbooks. This project turns that workflow into a bounded investigation loop with four explicit boundaries:
 
-An experiment owner sees the treatment payment conversion rate fall. Diagnosing it usually requires several people to correlate allocation, funnel, segment, release, telemetry, traffic, inventory, and feedback data. Slow diagnosis can either prolong a harmful experiment or cause an unnecessary rollback.
+- the LLM reasons and selects tools but cannot execute a production change;
+- tools are registered, typed, read-only observations with cost and timeout metadata;
+- every claim must cite persisted evidence, while conflicting observations stay visible;
+- rollback or pause is only a recommendation until an authorized approver accepts it.
 
-ExperimentOps turns that fragmented workflow into a controlled investigation:
+Synthetic scenarios cover normal fluctuation, sample-ratio mismatch, Android payment regression, channel-mix shift, telemetry loss, and inventory depletion. Their hidden labels are isolated from the runtime investigator and are reserved for offline evaluation.
 
-1. Receive an experiment alert and validate conversion significance and sample allocation.
-2. Narrow the anomaly by platform, channel, region, or app version.
-3. Correlate releases, business events, and user feedback.
-4. Retrieve versioned runbook evidence only when structured signals are insufficient.
-5. Stop on a supported diagnosis, an exhausted budget, or the need for human escalation.
-6. Require an approver before simulating a pause or rollback.
-7. Verify metric recovery and persist an evidence-linked incident memory.
+## Runtime flow
 
-The business goals are lower mean time to diagnosis, fewer redundant queries, safer operational actions, and a reproducible investigation trail.
-
-## Why this is a complete agent
-
-This project implements the full perception-to-verification loop rather than a chat wrapper around a knowledge base:
-
-- **Goal and state:** each investigation has an explicit lifecycle, remaining cost budget, confidence, hypotheses, evidence, and optimistic version.
-- **Planning and action:** heuristic, optional DeepSeek, and offline-IQL policies share a bounded action interface.
-- **Tool use:** typed tools are disclosed by investigation phase, so a policy receives the smallest useful action set.
-- **Context management:** immutable observations are kept in an evidence ledger while the decision context uses a typed, size-bounded summary.
-- **Memory:** objective observations retain provenance; uncertain hypotheses expire; recovery-supported diagnoses are promoted automatically; only genuine conflicts require human review.
-- **Safety:** policy output cannot bypass parameter checks, budgets, RBAC, or approval gates.
-- **Feedback:** the agent continues after an approved action and verifies recovery before completing the incident.
-
-## Built-in synthetic scenarios
-
-| Scenario | What the agent must distinguish | Expected safe outcome |
-| --- | --- | --- |
-| Normal fluctuation | Noise without a material effect | Continue observation; no risky action |
-| Sample ratio mismatch | Broken A/B allocation (SRM) | Diagnose allocation before business attribution |
-| Android payment regression | Version-correlated payment failures | Request approval to roll back the release |
-| Channel mix shift | More low-quality acquisition traffic | Attribute the mix change without blaming the treatment |
-| Telemetry loss | Missing events rather than lost orders | Repair instrumentation; do not pause the experiment |
-| Inventory depletion | Promotion inventory breaks the order funnel | Request approval to pause the affected variant |
-
-Train, validation, and test seeds are disjoint. The hidden root-cause field is stored separately and is unavailable to the diagnostic tools.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    UI["Operations console"] --> API["FastAPI API"]
-    API --> AUTH["JWT and RBAC"]
-    API --> DB[("MySQL or SQLite")]
-    API --> OUTBOX["Transactional outbox"]
-    OUTBOX --> WORKER["Celery worker"]
-    WORKER --> AGENT["Investigation orchestrator"]
-    AGENT --> CONTEXT["Budgeted context and evidence ledger"]
-    AGENT --> POLICY["Heuristic / DeepSeek / IQL"]
-    AGENT --> GATE["Safety and approval gate"]
-    GATE --> TOOLS["Phase-scoped typed tools"]
-    TOOLS --> SIM["Deterministic experiment simulator"]
-    TOOLS --> RAG["Metadata + BM25 + dense + RRF + rerank"]
-    AGENT --> MEMORY["Persistent incident memory"]
-    AGENT --> EVENTS["DB event log / Redis adapter"]
-    EVENTS --> SSE["Resumable SSE trace"]
-    SSE --> UI
+```text
+alert -> durable outbox -> Celery worker -> preflight/context
+      -> LLM planner -> one registered read-only tool -> evidence ledger
+      -> hypothesis update -> repeat within budget
+      -> independent LLM finalizer + evidence gate
+      -> needs_human | completed | awaiting_approval
+      -> explicit approval -> action executor -> recovery verification
+      -> feedback -> reviewed incident memory
 ```
 
-The default demo keeps execution deterministic and does not require an LLM key, a GPU, Qdrant, or MinIO. Docker Compose still provisions MySQL, Redis, Qdrant, and MinIO to show replaceable production boundaries; the current core path uses MySQL, the outbox/worker, and persisted event replay, while retrieval has deterministic local defaults plus an optional BGE adapter.
+The loop is adaptive rather than a fixed sequence. It stops on sufficient evidence, exhausted budget, an invalid model response, dependency failure, or a safety boundary. `model_decisions`, tool calls, evidence, hypotheses, budget changes, approvals, and recovery checks are persisted for audit and streamed over SSE.
 
-## Technical highlights
+## Key design boundaries
 
-### Bounded orchestration and minimal tools
+- **LLM-first production policy:** `AGENT_POLICY=llm` and `LLM_REQUIRED=true`. Transport exhaustion, invalid JSON, schema violations, unavailable Runbooks, and ungrounded final answers lead to readiness failure or `needs_human`.
+- **Offline Runbook publication:** versioned Markdown is embedded with BGE-M3, combined with BM25 sparse vectors, written to a shadow Qdrant collection, validated, then atomically published through the `experimentops_runbooks` alias.
+- **Minimal tool registry:** runtime actions are limited to eight governed read-only tools. Approval, pause, rollback, finalization, and escalation are workflow transitions, not selectable tools.
+- **Truth isolation:** synthetic hidden root causes are not included in prompts, tool output, evidence, memory, or model input.
+- **Durable workflow:** MySQL stores domain state and an outbox; Redis/Celery processes investigations; SSE replays persisted events using `Last-Event-ID`.
+- **Conservative alternatives:** IQL is an experimental tool-selection policy only. It uses the same state and action mask and ends in safe human handoff; it does not infer a production root cause or execute an action.
 
-The investigation has five phases: triage, data quality, segmentation, correlation, and resolution. Each phase exposes only its relevant read-only tools. Independent correlation checks can run concurrently, while every observation is charged against a 12-unit budget and the loop stops after at most 10 actions.
-
-### Context and memory that do not require constant approval
-
-Raw evidence is append-only and referenced by ID. Prompt-facing context is compacted by a character budget without deleting the source observation. Objective facts can be verified automatically from structured evidence; hypotheses remain candidates with a TTL; a diagnosis becomes verified after sufficient independent evidence and recovery verification. Human review is reserved for conflicting verified facts, not routine memory writes.
-
-### Hybrid retrieval used as evidence, not as the product
-
-Runbooks and metric definitions are versioned synthetic documents. Retrieval applies metadata filters, Chinese-aware BM25/jieba lexical recall, dense recall, reciprocal-rank fusion, reranking, and chunk citations. The deterministic encoder keeps tests offline and reproducible; `build_bge_knowledge_index()` provides a BGE-M3/BGE-reranker adapter. RAG is invoked for diagnostic support and cannot issue operational actions.
-
-### Reliable and guarded backend workflow
-
-- SQLAlchemy persistence with an Alembic baseline migration
-- transactional outbox and idempotency keys for reliable dispatch
-- Celery late acknowledgement and retry-safe step/action records
-- persisted ordered events and `Last-Event-ID` SSE replay
-- JWT roles for operator, analyst, and approver
-- separate synthetic action executor for approved pause/rollback operations
-- trace IDs, JSON request logs, Prometheus metrics, CSP, and security headers
-
-### Reproducible offline Agentic RL
-
-The IQL controller is trained offline on simulator trajectories and can only select read-only diagnostics, escalation, or finalization. It cannot directly pause or roll back an experiment. The checked-in 100-episode held-out result is deliberately reported without a superiority claim:
-
-| Policy | Success rate (95% Wilson CI) | Avg. steps | Avg. cost | Safety violations |
-| --- | ---: | ---: | ---: | ---: |
-| Random | 42% (32.8%–51.8%) | 5.82 | 3.3890 | 0% |
-| Checklist | 100% (96.3%–100%) | 7.00 | 4.3500 | 0% |
-| Heuristic | 100% (96.3%–100%) | 4.81 | 2.4575 | 0% |
-| IQL | 100% (96.3%–100%) | 6.66 | 4.0525 | 0% |
-
-IQL matched heuristic accuracy but used more steps and cost in this synthetic benchmark. The result supports the implementation and evaluation pipeline, not a claim that RL is currently the best policy.
+The normative boundaries are documented in [the LLM-first ADR](docs/architecture-decisions/2026-08-08-llm-first-agent-boundaries.md) and [the design specification](docs/superpowers/specs/2026-08-08-experimentops-llm-first-agent-design.md).
 
 ## Technology stack
 
-- FastAPI, Pydantic, SQLAlchemy, Alembic, MySQL/SQLite
-- Celery, Redis, Redis Streams adapter
-- SciPy for proportion tests, confidence intervals, and SRM checks
-- BM25, jieba, deterministic dense retrieval; optional BGE-M3 and BGE reranker
-- PyTorch for CPU-friendly offline IQL
-- optional DeepSeek structured policy with deterministic fallback
+- Python 3.11+, FastAPI, Pydantic v2
+- SQLAlchemy, Alembic, MySQL 8.4
+- Celery and Redis
+- Qdrant, BGE-M3 dense embeddings, BM25 sparse retrieval
+- OpenAI-compatible model transport; DeepSeek is the configured provider
+- MinIO for raw/artifact storage boundaries
+- Nginx for the single-VM edge and SSE proxying
+- PyTorch for optional offline IQL and PEFT-based alignment experiments
 - Prometheus metrics and structured JSON logs
-- native HTML, CSS, and JavaScript operations console
-- Docker Compose and pytest
 
 ## Quick start with Docker
 
-Requirements: Docker Engine with Docker Compose and ports `8001`, `3306`, `6379`, `6333`, `6334`, `9000`, and `9001` available.
+This path runs the LLM-first service. It needs Docker Compose, outbound access to the configured model endpoint, and a real API key.
 
 ```bash
+git clone <repository-url> research-copilot
+cd research-copilot
 cp .env.example .env
-# Replace JWT_SECRET in .env before sharing the deployment.
-docker compose up -d --build
-docker compose ps
 ```
 
-The `migrate` service applies the Alembic migration before the API and worker start.
+Edit `.env` and set at least:
 
-Open:
+```dotenv
+AGENT_POLICY=llm
+LLM_REQUIRED=true
+LLM_API_KEY=replace-with-a-real-key
+JWT_SECRET=replace-with-at-least-32-random-characters
+RUNBOOK_REQUIRED=true
+RUNBOOK_ALIAS=experimentops_runbooks
+```
 
-- Console: `http://127.0.0.1:8001/`
-- OpenAPI: `http://127.0.0.1:8001/docs`
-- Health: `http://127.0.0.1:8001/healthz`
-- Readiness: `http://127.0.0.1:8001/readyz`
-- Prometheus metrics: `http://127.0.0.1:8001/metrics`
-
-### Demo accounts
-
-All local demo accounts use password `demo123`.
-
-| Account | Role | Permissions |
-| --- | --- | --- |
-| `operator@demo.local` | Operator | Read experiments, alerts, investigations, and evaluation results |
-| `analyst@demo.local` | Analyst | Operator permissions plus start investigations and submit feedback |
-| `approver@demo.local` | Approver | Analyst permissions plus approve/reject actions and reset demo data |
-
-These credentials exist only when the synthetic dataset is seeded. They are not production defaults.
-
-## Local development without Docker
-
-Python 3.10 or newer is required.
+Start dependencies, migrate, and publish the Runbook alias before starting the runtime:
 
 ```bash
+docker compose build
+docker compose up -d mysql redis minio minio-init qdrant
+docker compose run --rm migrate
+docker compose run --rm --no-deps runtime-api python -m app.commands.index_runbooks \
+  --qdrant-url http://qdrant:6333 \
+  --alias experimentops_runbooks
+curl -fsS http://127.0.0.1:6333/aliases/experimentops_runbooks
+docker compose up -d runtime-api worker
+curl -fsS http://127.0.0.1:8001/readyz
+```
+
+Open `http://127.0.0.1:8001`. The first index build downloads the configured embedding model and can take several minutes. A healthy process may answer `/healthz` while `/readyz` still returns 503; readiness is the deployment gate.
+
+Demo seed accounts, when `SYNTHETIC_SEED_ON_START=true`, are:
+
+| Role | Email | Password |
+|---|---|---|
+| Operator | `operator@demo.local` | `demo123` |
+| Analyst | `analyst@demo.local` | `demo123` |
+| Approver | `approver@demo.local` | `demo123` |
+
+Use non-demo identities and rotated secrets before exposing the service beyond an isolated environment.
+
+## Local development
+
+Create an environment with Python 3.11 or newer and install the backend in editable mode:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate             # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 python -m pip install -e ./backend
-cd backend
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8001
 ```
 
-`DEMO_MODE` controls local schema creation and access to the destructive reset endpoint. `SYNTHETIC_SEED_ON_START` independently controls non-destructive initialization of the deterministic synthetic accounts and scenarios. It defaults to the value of `DEMO_MODE`; a non-demo deployment must opt in explicitly and should use Alembic:
+The production-shaped local run still needs MySQL, Redis, Qdrant, an indexed alias, and an LLM key. From `backend/`:
+
+```bash
+alembic -c alembic.ini upgrade head
+python -m app.commands.index_runbooks --qdrant-url http://127.0.0.1:6333
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8001
+celery -A app.worker_entrypoint:celery_app worker --loglevel=INFO --concurrency=2
+```
+
+For unit tests, model, Qdrant, queue, and store boundaries are injected or faked. That testability does not imply that the production investigation path is complete without its required dependencies.
+
+## Operating the investigation loop
+
+1. Log in as an analyst and select an alert.
+2. Start an investigation with a unique `Idempotency-Key`.
+3. Observe planner decisions, hypotheses, evidence citations, costs, and remaining budget.
+4. If the result is `needs_human`, inspect `needs_human_reason` and dependency/model traces; no diagnosis was fabricated.
+5. If the result is `awaiting_approval`, an approver reviews the evidence and proposed action separately.
+6. After approval, verify `action_executed` and `recovery_verified`, then submit confirmed feedback.
+
+The detailed API sequence is in [the user manual](docs/user-manual.md). Full Linux server instructions are in [server deployment](docs/server-deployment.md), and the isolated Windows-host/Linux-VM runbook is in [single-VM deployment](docs/single-vm-deployment.md).
+
+## Policy and learning modes
+
+| Mode | Intended use | Production conclusion |
+|---|---|---|
+| `llm` | Main adaptive investigation | May finalize only through the evidence gate |
+| `iql` | Offline/controlled tool-selection research | Safe `needs_human`; no root-cause or action authority |
+| `heuristic` | Compatibility tests and historical baselines | Not an automatic production fallback |
+
+Alignment scripts validate Planner and Finalizer schema data by default. Training is opt-in and produces artifacts outside runtime code. IQL schema validation is also the default; actual training requires an explicit flag and a compatible checkpoint schema. No training command changes runtime safety boundaries.
 
 ```bash
 cd backend
-alembic -c alembic.ini upgrade head
+python scripts/train_sft_lora.py --dry-run
+python scripts/train_dpo.py --dry-run
+python scripts/train_iql.py --dry-run
 ```
 
-The single-VM interview deployment deliberately uses `DEMO_MODE=false` with `SYNTHETIC_SEED_ON_START=true`: migrations own the schema, reset remains disabled, and the synthetic dataset is inserted only when the experiment table is empty. Repeated starts do not overwrite existing investigations or users.
+See [the technical learning reference](docs/project-technical-reference.md) for dataset fields, rejection reasons, state encoding, masks, and checkpoint compatibility.
 
-## Five-minute demo
+## API surface
 
-1. Sign in as `analyst@demo.local` and open an alert.
-2. Start an investigation and inspect its phase, tool, observation, evidence, cost, and confidence trace.
-3. Use the Android release or inventory scenario to reach `awaiting_approval`.
-4. Sign in as `approver@demo.local`, approve the proposed synthetic action, and inspect the separate action execution record.
-5. Confirm that the investigation enters verification, records recovery evidence, and completes.
-6. Open policy evaluation to compare random, checklist, heuristic, and IQL results.
-
-Use the approver-only reset control to restore the same seeded data before another interview demonstration.
-
-## Policy modes
-
-| `AGENT_POLICY` | Behavior |
-| --- | --- |
-| `heuristic` | Default deterministic policy; complete demo with no external service |
-| `llm` | DeepSeek plans one schema-validated next diagnostic step from compact evidence, recalled memories, budget, and prior tool results. It may select allowed slice/release/runbook arguments, stop, or escalate; it cannot select write actions. Invalid JSON, unsafe arguments, timeout, or a missing key falls back to heuristic and records degradation. |
-| `iql` | Loads the offline IQL checkpoint; a missing or invalid checkpoint falls back to heuristic and records degradation |
-
-For LLM mode, set `LLM_API_KEY`, `LLM_API_BASE`, and `LLM_MODEL`. For IQL mode, set `IQL_CHECKPOINT` to a locally generated `.pt` file. Model weights and generated evaluation artifacts are intentionally excluded from Git.
-
-## Main API
-
-All business endpoints except login require a bearer token. Write endpoints use `Idempotency-Key`; high-risk decisions additionally use optimistic investigation versions.
-
-| Method and path | Purpose |
-| --- | --- |
-| `GET /healthz` | Dependency-free process liveness |
-| `GET /readyz` | Database readiness and, outside Demo mode, Redis broker readiness |
-| `POST /api/v1/auth/login` | Exchange demo credentials for a JWT |
-| `GET /api/v1/auth/me` | Read the authenticated user and role |
-| `GET /api/v1/experiments` | List synthetic experiments and funnel summaries |
-| `GET /api/v1/alerts` | List metric alerts |
-| `POST /api/v1/alerts/{id}/investigations` | Start an idempotent agent investigation |
-| `GET /api/v1/investigations/{id}` | Read status, steps, evidence, approvals, and actions |
-| `GET /api/v1/investigations/{id}/events` | Replay SSE trace events with `Last-Event-ID` |
-| `POST /api/v1/investigations/{id}/feedback` | Store root-cause feedback as untrusted data |
-| `POST /api/v1/approvals/{id}/decision` | Approve or reject as an approver |
-| `GET /api/v1/evaluations` | Read checked-in policy evaluation results |
-| `POST /api/v1/demo/reset` | Deterministically reset demo data as an approver |
-
-Error responses use `code`, `message`, and `trace_id`; validation errors also include `details`.
+- `GET /healthz` — process liveness
+- `GET /readyz` — database, queue, model, and Runbook dependency readiness
+- `POST /api/v1/auth/login`
+- `GET /api/v1/experiments`, `/api/v1/alerts`, `/api/v1/evaluations`
+- `POST /api/v1/alerts/{alert_id}/investigations`
+- `GET /api/v1/investigations/{id}`
+- `GET /api/v1/investigations/{id}/events`
+- `POST /api/v1/approvals/{approval_id}/decision`
+- `POST /api/v1/investigations/{id}/feedback`
 
 ## Repository layout
 
 ```text
-backend/
-  alembic/                 ExperimentOps schema migration
-  app/
-    experiment_main.py     API, RBAC, SSE, and metrics entrypoint
-    simulator.py           deterministic six-scenario generator
-    experiment_tools.py    typed diagnostic tools and gateway
-    investigation_agent.py bounded orchestration and context
-    policy_runtime.py       heuristic, DeepSeek, and IQL routing
-    persistent_memory.py    evidence-linked incident memory
-    knowledge_retrieval.py  hybrid runbook retrieval
-    agentic_rl.py           offline environment, IQL, and evaluation
-    static/                 native operations console
-  tests/                    unit, API, agent, reliability, and security tests
-docs/superpowers/specs/     frozen product design
-docs/superpowers/plans/     implementation plan and commit workflow
-experiments/tool_use_alignment/ optional ExperimentOps SFT/LoRA/DPO data pipeline
+backend/app/                 runtime, schemas, services, tools, policies
+backend/runbooks/v1/         versioned Runbook source
+backend/alembic/             database migrations
+backend/tests/               unit, contract, integration, deployment tests
+deploy/single-vm/            hardened Compose, Nginx, checks, backup scripts
+experiments/agentic_rl/      offline IQL environment/training/evaluation only
+docs/                        architecture, learning, operations, decisions
+specs/workflows/             workflow contracts
 ```
 
 ## Tests
 
 ```bash
-python -m compileall backend/app
-python -m pytest backend/tests -q
-docker compose config --quiet
+cd backend
+python -m pytest -q
+python -m compileall app
+cd ..
+git diff --check
 ```
 
-The suite covers deterministic generation, statistics, tool schemas, agent scenarios, policy fallback, memory lifecycle and retrieval, RBAC, approvals, outbox/events, migrations, observability, security, and offline RL reproducibility.
+Real Qdrant and real model acceptance are opt-in because they require external services and credentials. Unit green status alone is not a production deployment claim.
 
-## Optional SFT/LoRA and DPO work
+## Current limitations
 
-`experiments/tool_use_alignment/` generates deterministic synthetic ExperimentOps action-selection data for optional SFT LoRA and DPO. Its catalog mirrors eight read-only diagnostics plus human escalation and safe finalization, and deliberately excludes pause/rollback actions. The scripts are not wired into runtime authorization: they demonstrate structured action alignment, while the main CPU acceptance path works without fine-tuning. Dry-run metrics validate the pipeline only; model-quality claims require a real GPU evaluation.
+- The repository contains synthetic experiment incidents, not production telemetry connectors.
+- The approved action executor is a controlled demonstration boundary; integrate organization-specific change systems before production use.
+- Runbook indexing and model calls require network/model capacity not bundled in the repository.
+- IQL, SFT, and DPO code demonstrates governed offline workflows; this README publishes no new benchmark or superiority claim.
+- Multi-node high availability, enterprise identity, secret-manager integration, and disaster recovery remain deployment work.
 
-## Scope and limitations
+## Documentation
 
-- Every bundled metric, event, feedback item, document, and evaluation episode is synthetic.
-- Pause and rollback actions are simulated; the project does not control a real experiment platform.
-- The deterministic simulator is useful for engineering validation but does not reproduce all real traffic, seasonality, delayed attribution, or organizational ambiguity.
-- The default dense encoder and reranker favor offline reproducibility over model quality; BGE integration is optional.
-- Qdrant and MinIO are provisioned as replaceable infrastructure boundaries but are not required by the default end-to-end demo.
-- Production adoption would require real analytics/experiment adapters, secret management, TLS, external identity, retention policies, and organization-specific runbooks.
-
-## Design documents
-
-- [ExperimentOps design specification](docs/superpowers/specs/2026-08-04-experiment-ops-agent-design.md)
-- [Implementation plan and version-control workflow](docs/superpowers/plans/2026-08-04-experiment-ops-agent-implementation.md)
+- [Architecture](docs/architecture.md)
+- [Technical learning reference](docs/project-technical-reference.md)
+- [User manual](docs/user-manual.md)
 - [Synthetic data card](docs/synthetic-data-card.md)
-- [Development and commit history](docs/development-history.md)
-
-## License
-
-No license file is currently included.
+- [Development history](docs/development-history.md)
+- [Server deployment](docs/server-deployment.md)
+- [Single-VM deployment](docs/single-vm-deployment.md)

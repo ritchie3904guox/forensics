@@ -56,7 +56,26 @@ mkdir -p "$model_dir"
 compose=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
 "${compose[@]}" config --quiet
 "${compose[@]}" run --rm --no-deps gateway nginx -t
-"${compose[@]}" up -d --build
+"${compose[@]}" build runtime-api worker migrate
+"${compose[@]}" up -d mysql redis minio minio-init qdrant
+
+for _ in $(seq 1 60); do
+    if "${compose[@]}" run --rm --no-deps runtime-api python -c \
+        "import urllib.request; urllib.request.urlopen('http://qdrant:6333/readyz', timeout=2)" \
+        >/dev/null 2>&1; then
+        break
+    fi
+    sleep 2
+done
+"${compose[@]}" run --rm migrate
+"${compose[@]}" run --rm --no-deps runtime-api \
+    python -m app.commands.index_runbooks \
+    --source /app/runbooks \
+    --qdrant-url http://qdrant:6333 \
+    --alias "$(env_value RUNBOOK_ALIAS)"
+"${compose[@]}" run --rm --no-deps runtime-api python -c \
+    "import urllib.request; urllib.request.urlopen('http://qdrant:6333/collections/$(env_value RUNBOOK_ALIAS)', timeout=5)"
+"${compose[@]}" up -d runtime-api worker gateway
 "${compose[@]}" ps
 
 echo "ExperimentOps single-VM deployment started."
