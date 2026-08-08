@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any, Protocol
 
-import httpx
+from pydantic import BaseModel, Field
 
 from app.agentic_rl import DiagnosticAction, IQLPolicy, InvestigationRLEnvironment
 from app.experiment_domain import SyntheticScenario
@@ -18,6 +18,12 @@ from app.investigation_agent import (
     InvestigationResult,
     InvestigationStep,
     tools_for_phase,
+)
+from app.model_backend import (
+    ModelBackend,
+    ModelBackendConfig,
+    ModelRequest,
+    OpenAICompatibleBackend,
 )
 
 
@@ -32,6 +38,12 @@ class LLMToolDecision:
     action: DiagnosticAction
     arguments: dict[str, Any]
     reason: str
+
+
+class LLMToolDecisionPayload(BaseModel):
+    action: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    reason: str = Field(min_length=1, max_length=500)
 
 
 _ACTION_TOOL: dict[DiagnosticAction, tuple[InvestigationPhase, str, dict[str, Any]]] = {
@@ -289,23 +301,30 @@ class PolicyDrivenInvestigationAgent:
         )
 
 
-class DeepSeekDiagnosticPolicy:
+class ModelDiagnosticPolicy:
     def __init__(
         self,
         *,
         api_key: str,
         api_base: str = "https://api.deepseek.com",
         model: str = "deepseek-chat",
+        provider: str = "deepseek",
         timeout_seconds: float = 20.0,
-        client: httpx.Client | None = None,
+        max_transport_retries: int = 2,
+        backend: ModelBackend | None = None,
+        client: Any | None = None,
     ):
-        if not api_key:
-            raise ValueError("LLM API key is not configured")
-        self.api_key = api_key
-        self.api_base = api_base.rstrip("/")
-        self.model = model
-        self.timeout_seconds = timeout_seconds
-        self.client = client or httpx.Client(timeout=timeout_seconds)
+        self.backend = backend or OpenAICompatibleBackend(
+            ModelBackendConfig(
+                provider=provider,
+                api_key=api_key,
+                api_base=api_base,
+                model=model,
+                timeout_seconds=timeout_seconds,
+                max_transport_retries=max_transport_retries,
+            ),
+            client=client,
+        )
 
     def select_decision(
         self,
@@ -339,14 +358,11 @@ class DeepSeekDiagnosticPolicy:
             {"action": step.action, "arguments": step.arguments, "observation": step.observation, "cost": step.cost}
             for step in completed_steps
         ]
-        response = self.client.post(
-            f"{self.api_base}/chat/completions",
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            json={
-                "model": self.model,
-                "temperature": 0,
-                "response_format": {"type": "json_object"},
-                "messages": [
+        response = self.backend.complete_json(
+            ModelRequest(
+                trace_id=f"policy-{len(completed_steps) + 1}",
+                response_model=LLMToolDecisionPayload,
+                messages=[
                     {
                         "role": "system",
                         "content": (
@@ -375,22 +391,16 @@ class DeepSeekDiagnosticPolicy:
                         ),
                     },
                 ],
-            },
+            )
         )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"].strip()
-        if content.startswith("```"):
-            content = content.strip("`")
-            content = content.removeprefix("json").strip()
-        payload = json.loads(content)
-        action_name = str(payload.get("action", "")).upper()
+        payload = response.output
+        action_name = payload.action.upper()
         try:
             action = DiagnosticAction[action_name]
         except KeyError as exc:
             raise ValueError(f"Invalid structured decision action: {action_name}") from exc
-        arguments = payload.get("arguments", {})
-        validated = validated_tool_arguments(action, arguments)
-        reason = str(payload.get("reason", "")).strip()
+        validated = validated_tool_arguments(action, payload.arguments)
+        reason = payload.reason.strip()
         if not reason or len(reason) > 500:
             raise ValueError("LLM decision requires a reason up to 500 characters")
         return LLMToolDecision(action=action, arguments=validated, reason=reason)
@@ -408,6 +418,10 @@ class DeepSeekDiagnosticPolicy:
         ).action
 
 
+class DeepSeekDiagnosticPolicy(ModelDiagnosticPolicy):
+    """Compatibility name for callers using the default DeepSeek provider profile."""
+
+
 class InvestigationPolicyRouter:
     def __init__(
         self,
@@ -418,6 +432,10 @@ class InvestigationPolicyRouter:
         llm_api_key: str = "",
         llm_api_base: str = "https://api.deepseek.com",
         llm_model: str = "deepseek-chat",
+        llm_provider: str = "deepseek",
+        llm_timeout_seconds: float = 20.0,
+        llm_max_transport_retries: int = 2,
+        model_backend: ModelBackend | None = None,
     ):
         self.iql_checkpoint = iql_checkpoint
         self.iql_policy = iql_policy
@@ -425,6 +443,10 @@ class InvestigationPolicyRouter:
         self.llm_api_key = llm_api_key
         self.llm_api_base = llm_api_base
         self.llm_model = llm_model
+        self.llm_provider = llm_provider
+        self.llm_timeout_seconds = llm_timeout_seconds
+        self.llm_max_transport_retries = llm_max_transport_retries
+        self.model_backend = model_backend
 
     def run(
         self,
@@ -443,6 +465,25 @@ class InvestigationPolicyRouter:
             result = PolicyDrivenInvestigationAgent(policy).run(scenario, recalled_memories=recalled_memories)
             return replace(result, policy_requested=requested_policy, policy_used=requested_policy)
         except Exception as exc:
+            if requested_policy == "llm":
+                reason = str(exc)
+                if self.llm_api_key:
+                    reason = reason.replace(self.llm_api_key, "[redacted]")
+                return InvestigationResult(
+                    status="needs_human",
+                    root_cause="",
+                    confidence=0.0,
+                    proposed_action="",
+                    action_executed=False,
+                    summary="The required model backend failed; human intervention is required.",
+                    budget_remaining=12.0,
+                    steps=(),
+                    evidence=(),
+                    policy_requested="llm",
+                    policy_used="llm",
+                    degraded=True,
+                    degradation_reason=reason[:500],
+                )
             fallback = InvestigationAgent().run(scenario, recalled_memories=recalled_memories)
             return replace(
                 fallback,
@@ -462,9 +503,13 @@ class InvestigationPolicyRouter:
             return self.iql_policy
         if self.llm_policy is not None:
             return self.llm_policy
-        self.llm_policy = DeepSeekDiagnosticPolicy(
+        self.llm_policy = ModelDiagnosticPolicy(
             api_key=self.llm_api_key,
             api_base=self.llm_api_base,
             model=self.llm_model,
+            provider=self.llm_provider,
+            timeout_seconds=self.llm_timeout_seconds,
+            max_transport_retries=self.llm_max_transport_retries,
+            backend=self.model_backend,
         )
         return self.llm_policy

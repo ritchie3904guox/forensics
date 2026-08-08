@@ -26,6 +26,7 @@ def make_app(tmp_path: Path):
         database_url=f"sqlite:///{(tmp_path / 'hardened.db').as_posix()}",
         jwt_secret="test-secret-with-at-least-thirty-two-bytes",
         demo_mode=True,
+        agent_policy="heuristic",
     )
 
 

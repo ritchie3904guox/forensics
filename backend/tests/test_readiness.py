@@ -7,6 +7,7 @@ import pytest
 
 from app.experiment_main import create_experiment_app
 from app.experiment_store import ExperimentStore
+from app.model_backend import ModelBackendConfig
 from app.readiness import ReadinessProbe, ReadinessReport
 
 
@@ -48,7 +49,7 @@ def test_demo_readiness_requires_database_but_not_queue(tmp_path: Path) -> None:
     report = probe.check()
 
     assert report.ready is True
-    assert report.checks == {"database": "ready", "queue": "not_required"}
+    assert report.checks == {"database": "ready", "queue": "not_required", "model": "not_required"}
 
 
 def test_non_demo_readiness_checks_and_closes_queue_client(tmp_path: Path) -> None:
@@ -65,7 +66,7 @@ def test_non_demo_readiness_checks_and_closes_queue_client(tmp_path: Path) -> No
     report = probe.check()
 
     assert report.ready is True
-    assert report.checks == {"database": "ready", "queue": "ready"}
+    assert report.checks == {"database": "ready", "queue": "ready", "model": "not_required"}
     assert client.closed is True
 
 
@@ -82,8 +83,81 @@ def test_non_demo_readiness_reports_queue_failure_without_error_details(tmp_path
     report = probe.check()
 
     assert report.ready is False
-    assert report.checks == {"database": "ready", "queue": "unavailable"}
+    assert report.checks == {"database": "ready", "queue": "unavailable", "model": "not_required"}
     assert "secret" not in str(report)
+
+
+@pytest.mark.parametrize(
+    "model_config",
+    [
+        ModelBackendConfig(provider="deepseek", api_key="", api_base="https://api.deepseek.com", model="deepseek-chat"),
+        ModelBackendConfig(provider="", api_key="test-key", api_base="https://api.deepseek.com", model="deepseek-chat"),
+        ModelBackendConfig(provider="deepseek", api_key="test-key", api_base="https://api.deepseek.com", model=""),
+        ModelBackendConfig(
+            provider="deepseek",
+            api_key="test-key",
+            api_base="https://api.deepseek.com",
+            model="unknown-model",
+        ),
+    ],
+)
+def test_required_model_configuration_controls_readiness(
+    tmp_path: Path,
+    model_config: ModelBackendConfig,
+) -> None:
+    store = ExperimentStore(f"sqlite:///{(tmp_path / 'model-ready.db').as_posix()}")
+    store.init_schema()
+    probe = ReadinessProbe(
+        store,
+        redis_url="",
+        require_queue=False,
+        require_model=True,
+        model_config=model_config,
+    )
+
+    report = probe.check()
+
+    assert report.ready is False
+    assert report.checks["model"] == "unavailable"
+    assert "test-key" not in str(report)
+
+
+def test_valid_required_model_configuration_is_ready(tmp_path: Path) -> None:
+    store = ExperimentStore(f"sqlite:///{(tmp_path / 'model-valid.db').as_posix()}")
+    store.init_schema()
+    probe = ReadinessProbe(
+        store,
+        redis_url="",
+        require_queue=False,
+        require_model=True,
+        model_config=ModelBackendConfig(
+            provider="deepseek",
+            api_key="test-key",
+            api_base="https://api.deepseek.com",
+            model="deepseek-chat",
+        ),
+    )
+
+    report = probe.check()
+
+    assert report.ready is True
+    assert report.checks["model"] == "ready"
+
+
+async def test_default_app_policy_requires_model_configuration_for_readiness(tmp_path: Path) -> None:
+    app = create_experiment_app(
+        database_url=f"sqlite:///{(tmp_path / 'default-llm.db').as_posix()}",
+        jwt_secret="test-secret-with-at-least-thirty-two-bytes",
+        demo_mode=True,
+    )
+
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/readyz")
+
+    assert app.state.agent_policy == "llm"
+    assert response.status_code == 503
+    assert response.json()["checks"]["model"] == "unavailable"
 
 
 async def test_readyz_returns_503_with_trace_when_required_dependency_is_down(tmp_path: Path) -> None:

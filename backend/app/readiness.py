@@ -6,6 +6,7 @@ from typing import Callable, Protocol
 from redis import Redis
 
 from app.experiment_store import ExperimentStore
+from app.model_backend import ModelBackendConfig, ModelConfigurationError, ProviderRegistry
 
 
 class RedisClient(Protocol):
@@ -31,15 +32,22 @@ class ReadinessProbe:
         redis_url: str,
         require_queue: bool,
         redis_factory: RedisFactory | None = None,
+        require_model: bool = False,
+        model_config: ModelBackendConfig | None = None,
+        provider_registry: ProviderRegistry | None = None,
     ):
         self.store = store
         self.redis_url = redis_url
         self.require_queue = require_queue
         self.redis_factory = redis_factory or Redis.from_url
+        self.require_model = require_model
+        self.model_config = model_config
+        self.provider_registry = provider_registry or ProviderRegistry.with_defaults()
 
     def check(self) -> ReadinessReport:
         checks = {"database": self._database_status()}
         checks["queue"] = self._queue_status() if self.require_queue else "not_required"
+        checks["model"] = self._model_status() if self.require_model else "not_required"
         return ReadinessReport(
             ready=all(status in {"ready", "not_required"} for status in checks.values()),
             checks=checks,
@@ -49,6 +57,15 @@ class ReadinessProbe:
         try:
             self.store.ping()
         except Exception:
+            return "unavailable"
+        return "ready"
+
+    def _model_status(self) -> str:
+        if self.model_config is None:
+            return "unavailable"
+        try:
+            self.provider_registry.resolve(self.model_config)
+        except ModelConfigurationError:
             return "unavailable"
         return "ready"
 

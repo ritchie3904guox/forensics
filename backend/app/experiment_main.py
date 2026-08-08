@@ -34,6 +34,7 @@ from app.investigation_service import (
     InvestigationService,
     InvestigationVersionConflictError,
 )
+from app.model_backend import ModelBackend, ModelBackendConfig
 from app.outbox import OutboxDispatcher
 from app.policy_runtime import InvestigationPolicyRouter
 from app.readiness import ReadinessProbe, ReadinessReport
@@ -57,11 +58,16 @@ def create_experiment_app(
     jwt_secret: str,
     demo_mode: bool,
     static_directory: Path | None = None,
-    agent_policy: str = "heuristic",
+    agent_policy: str = "llm",
     iql_checkpoint: Path | None = None,
+    llm_required: bool = True,
+    llm_provider: str = "deepseek",
     llm_api_key: str = "",
     llm_api_base: str = "https://api.deepseek.com",
     llm_model: str = "deepseek-chat",
+    llm_timeout_seconds: float = 20.0,
+    llm_max_transport_retries: int = 2,
+    model_backend: ModelBackend | None = None,
     redis_url: str = "",
     auto_create_schema: bool | None = None,
     synthetic_seed_on_start: bool | None = None,
@@ -70,11 +76,23 @@ def create_experiment_app(
     if agent_policy not in {"heuristic", "iql", "llm"}:
         raise ValueError(f"Unsupported AGENT_POLICY: {agent_policy}")
     store = ExperimentStore(database_url)
+    model_config = ModelBackendConfig(
+        provider=llm_provider,
+        api_key=llm_api_key,
+        api_base=llm_api_base,
+        model=llm_model,
+        timeout_seconds=llm_timeout_seconds,
+        max_transport_retries=llm_max_transport_retries,
+    )
     policy_router = InvestigationPolicyRouter(
         iql_checkpoint=iql_checkpoint,
         llm_api_key=llm_api_key,
         llm_api_base=llm_api_base,
         llm_model=llm_model,
+        llm_provider=llm_provider,
+        llm_timeout_seconds=llm_timeout_seconds,
+        llm_max_transport_retries=llm_max_transport_retries,
+        model_backend=model_backend,
     )
     investigation_service = InvestigationService(store, policy_router=policy_router)
     outbox_dispatcher = OutboxDispatcher(store, investigation_service)
@@ -82,6 +100,8 @@ def create_experiment_app(
         store,
         redis_url=redis_url,
         require_queue=not demo_mode,
+        require_model=llm_required and agent_policy == "llm",
+        model_config=model_config,
     )
     bearer = HTTPBearer(auto_error=False)
     should_seed_synthetic_data = demo_mode if synthetic_seed_on_start is None else synthetic_seed_on_start

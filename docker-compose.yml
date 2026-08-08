@@ -9,7 +9,8 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-local}
       DEMO_MODE: ${DEMO_MODE:-true}
       SYNTHETIC_SEED_ON_START: ${SYNTHETIC_SEED_ON_START:-true}
-      AGENT_POLICY: ${AGENT_POLICY:-heuristic}
+      AGENT_POLICY: ${AGENT_POLICY:-llm}
+      LLM_REQUIRED: ${LLM_REQUIRED:-true}
       JWT_SECRET: ${JWT_SECRET:-local-demo-secret-change-before-production-2026}
       DATABASE_URL: ${DATABASE_URL:-mysql+pymysql://experimentops:experimentops@mysql:3306/experiment_ops}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
@@ -34,6 +35,8 @@ services:
       LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
       LLM_API_BASE: ${LLM_API_BASE:-https://api.deepseek.com}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-20.0}
+      LLM_MAX_TRANSPORT_RETRIES: ${LLM_MAX_TRANSPORT_RETRIES:-2}
     command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
     depends_on:
       migrate:

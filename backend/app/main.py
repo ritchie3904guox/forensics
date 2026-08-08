@@ -11,8 +11,12 @@ app = create_experiment_app(
     synthetic_seed_on_start=settings.synthetic_seed_on_start,
     agent_policy=settings.agent_policy,
     iql_checkpoint=settings.iql_checkpoint,
+    llm_required=settings.llm_required,
+    llm_provider=settings.llm_provider,
     llm_api_key=settings.llm_api_key,
     llm_api_base=settings.llm_api_base,
     llm_model=settings.llm_model,
+    llm_timeout_seconds=settings.llm_timeout_seconds,
+    llm_max_transport_retries=settings.llm_max_transport_retries,
     redis_url=settings.redis_url,
 )

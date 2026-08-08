@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.agentic_rl import DiagnosticAction
 from app.experiment_domain import ScenarioType
+from app.model_backend import ModelStructureError, ModelTrace
 from app.policy_runtime import DeepSeekDiagnosticPolicy, LLMToolDecision, InvestigationPolicyRouter
 from app.simulator import generate_scenario
 
@@ -57,7 +58,7 @@ def test_iql_policy_drives_real_tool_trace_but_cannot_execute_guarded_action() -
     ]
 
 
-def test_invalid_llm_decision_falls_back_to_heuristic() -> None:
+def test_invalid_llm_decision_enters_needs_human_without_heuristic_fallback() -> None:
     scenario = generate_scenario(ScenarioType.INVENTORY_DEPLETION, seed=3602, split="test")
 
     class InvalidLLMPolicy:
@@ -67,11 +68,39 @@ def test_invalid_llm_decision_falls_back_to_heuristic() -> None:
     router = InvestigationPolicyRouter(llm_policy=InvalidLLMPolicy())
     result = router.run("llm", scenario)
 
-    assert result.root_cause == "inventory_depletion"
+    assert result.status == "needs_human"
+    assert result.root_cause == ""
     assert result.policy_requested == "llm"
-    assert result.policy_used == "heuristic"
+    assert result.policy_used == "llm"
     assert result.degraded is True
+    assert result.steps == ()
+    assert result.evidence == ()
     assert "invalid structured decision" in result.degradation_reason.lower()
+
+
+def test_model_backend_structure_failure_enters_needs_human() -> None:
+    scenario = generate_scenario(ScenarioType.INVENTORY_DEPLETION, seed=3604, split="test")
+
+    class FailingBackend:
+        def complete_json(self, request):
+            raise ModelStructureError(
+                "Model response failed structured validation after one repair",
+                trace=ModelTrace(
+                    trace_id=request.trace_id,
+                    provider="deepseek",
+                    model="deepseek-chat",
+                    attempt_count=2,
+                    repair_attempted=True,
+                    error_type="structure",
+                ),
+            )
+
+    result = InvestigationPolicyRouter(model_backend=FailingBackend()).run("llm", scenario)
+
+    assert result.status == "needs_human"
+    assert result.policy_used == "llm"
+    assert result.root_cause == ""
+    assert "structured validation" in result.degradation_reason.lower()
 
 
 def test_contextual_llm_policy_uses_evidence_and_dynamic_tool_arguments() -> None:
@@ -121,6 +150,9 @@ def test_contextual_llm_policy_uses_evidence_and_dynamic_tool_arguments() -> Non
 
 def test_deepseek_policy_receives_evidence_context_and_validates_arguments() -> None:
     class FakeResponse:
+        status_code = 200
+        headers: dict[str, str] = {}
+
         def raise_for_status(self) -> None:
             return None
 

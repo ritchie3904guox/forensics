@@ -25,12 +25,16 @@ class ExperimentOpsSettings(BaseModel):
     synthetic_seed_on_start: bool = Field(
         default_factory=lambda: env_bool("SYNTHETIC_SEED_ON_START", env_bool("DEMO_MODE", True))
     )
-    agent_policy: str = os.getenv("AGENT_POLICY", "heuristic")
+    agent_policy: str = os.getenv("AGENT_POLICY", "llm")
     iql_checkpoint: Path = Path(os.getenv("IQL_CHECKPOINT", "artifacts/iql/policy.pt"))
     redis_url: str = os.getenv("REDIS_URL", "redis://redis:6379/0")
+    llm_required: bool = Field(default_factory=lambda: env_bool("LLM_REQUIRED", True))
+    llm_provider: str = os.getenv("LLM_PROVIDER", "deepseek")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
     llm_api_base: str = os.getenv("LLM_API_BASE", "https://api.deepseek.com")
     llm_model: str = os.getenv("LLM_MODEL", "deepseek-chat")
+    llm_timeout_seconds: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "20.0"))
+    llm_max_transport_retries: int = int(os.getenv("LLM_MAX_TRANSPORT_RETRIES", "2"))
 
 
 settings = ExperimentOpsSettings()

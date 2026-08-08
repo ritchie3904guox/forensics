@@ -13,6 +13,7 @@ from app.experiment_store import (
     ApprovalRequestRecord,
     ScenarioTruthRecord,
 )
+from app.model_backend import ModelStructureError, ModelTrace
 
 
 pytestmark = pytest.mark.anyio
@@ -28,6 +29,7 @@ def make_app(tmp_path: Path):
         database_url=f"sqlite:///{(tmp_path / 'experiment_ops.db').as_posix()}",
         jwt_secret="test-secret-with-at-least-thirty-two-bytes",
         demo_mode=True,
+        agent_policy="heuristic",
     )
 
 
@@ -91,6 +93,47 @@ async def test_investigation_creation_is_idempotent_for_analyst(tmp_path: Path) 
     assert first.json()["status"] == "completed"
     assert first.json()["steps"]
     assert first.json()["evidence"]
+
+
+async def test_required_llm_failure_persists_needs_human_without_fallback(tmp_path: Path) -> None:
+    class FailingBackend:
+        def complete_json(self, request):
+            raise ModelStructureError(
+                "Model response failed structured validation after one repair",
+                trace=ModelTrace(
+                    trace_id=request.trace_id,
+                    provider="deepseek",
+                    model="deepseek-chat",
+                    attempt_count=2,
+                    repair_attempted=True,
+                    error_type="structure",
+                ),
+            )
+
+    app = create_experiment_app(
+        database_url=f"sqlite:///{(tmp_path / 'llm-needs-human.db').as_posix()}",
+        jwt_secret="test-secret-with-at-least-thirty-two-bytes",
+        demo_mode=True,
+        agent_policy="llm",
+        llm_api_key="test-key",
+        model_backend=FailingBackend(),
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            token = await login(client, "analyst@demo.local")
+            alerts = await client.get("/api/v1/alerts", headers=bearer(token))
+            response = await client.post(
+                f"/api/v1/alerts/{alerts.json()[0]['id']}/investigations",
+                headers={**bearer(token), "Idempotency-Key": "required-llm-failure"},
+            )
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "needs_human"
+    assert response.json()["policy"] == "llm"
+    assert response.json()["policy_used"] == "llm"
+    assert response.json()["root_cause"] == ""
+    assert response.json()["steps"] == []
+    assert response.json()["evidence"] == []
 
 
 async def test_risky_diagnosis_is_persisted_and_requires_approval(tmp_path: Path) -> None:
