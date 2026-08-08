@@ -188,7 +188,7 @@ Use the approver-only reset control to restore the same seeded data before anoth
 | `AGENT_POLICY` | Behavior |
 | --- | --- |
 | `heuristic` | Default deterministic policy; complete demo with no external service |
-| `llm` | DeepSeek chooses a structured allow-listed diagnostic action; invalid JSON, timeout, or missing key falls back to heuristic and records degradation |
+| `llm` | DeepSeek plans one schema-validated next diagnostic step from compact evidence, recalled memories, budget, and prior tool results. It may select allowed slice/release/runbook arguments, stop, or escalate; it cannot select write actions. Invalid JSON, unsafe arguments, timeout, or a missing key falls back to heuristic and records degradation. |
 | `iql` | Loads the offline IQL checkpoint; a missing or invalid checkpoint falls back to heuristic and records degradation |
 
 For LLM mode, set `LLM_API_KEY`, `LLM_API_BASE`, and `LLM_MODEL`. For IQL mode, set `IQL_CHECKPOINT` to a locally generated `.pt` file. Model weights and generated evaluation artifacts are intentionally excluded from Git.

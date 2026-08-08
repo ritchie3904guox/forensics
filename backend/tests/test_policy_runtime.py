@@ -4,7 +4,7 @@ from pathlib import Path
 
 from app.agentic_rl import DiagnosticAction
 from app.experiment_domain import ScenarioType
-from app.policy_runtime import InvestigationPolicyRouter
+from app.policy_runtime import DeepSeekDiagnosticPolicy, LLMToolDecision, InvestigationPolicyRouter
 from app.simulator import generate_scenario
 
 
@@ -72,3 +72,89 @@ def test_invalid_llm_decision_falls_back_to_heuristic() -> None:
     assert result.policy_used == "heuristic"
     assert result.degraded is True
     assert "invalid structured decision" in result.degradation_reason.lower()
+
+
+def test_contextual_llm_policy_uses_evidence_and_dynamic_tool_arguments() -> None:
+    scenario = generate_scenario(ScenarioType.ANDROID_PAYMENT_REGRESSION, seed=3603, split="test")
+
+    class ContextualLLMPolicy:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+            self.actions = iter(
+                [
+                    LLMToolDecision(DiagnosticAction.GET_SUMMARY, {}, "Establish the anomaly magnitude."),
+                    LLMToolDecision(DiagnosticAction.CHECK_SAMPLE_RATIO, {}, "Exclude allocation bias."),
+                    LLMToolDecision(
+                        DiagnosticAction.SLICE_METRICS,
+                        {"dimension": "app_version"},
+                        "Check whether a version-specific regression explains the decline.",
+                    ),
+                    LLMToolDecision(
+                        DiagnosticAction.SLICE_METRICS,
+                        {"dimension": "platform"},
+                        "The version slice was inconclusive, so localize by platform next.",
+                    ),
+                    LLMToolDecision(
+                        DiagnosticAction.LIST_RELEASES,
+                        {"platform": "android", "hours": 12},
+                        "Compare the Android release timeline after finding a version signal.",
+                    ),
+                    LLMToolDecision(DiagnosticAction.FINALIZE, {}, "Enough independent evidence was collected."),
+                ]
+            )
+
+        def select_decision(self, **kwargs):
+            self.calls.append(kwargs)
+            return next(self.actions)
+
+    policy = ContextualLLMPolicy()
+    result = InvestigationPolicyRouter(llm_policy=policy).run("llm", scenario)
+
+    assert result.policy_used == "llm"
+    assert result.status == "awaiting_approval"
+    assert result.steps[2].arguments == {"dimension": "app_version"}
+    assert result.steps[3].arguments == {"dimension": "platform"}
+    assert result.steps[4].arguments == {"platform": "android", "hours": 12}
+    assert policy.calls[2]["evidence"]
+    assert "evidence_summary" in policy.calls[2]["context"]
+
+
+def test_deepseek_policy_receives_evidence_context_and_validates_arguments() -> None:
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"action":"slice_metrics","arguments":{"dimension":"channel"},"reason":"Check whether traffic quality changed."}'
+                        }
+                    }
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.request: dict | None = None
+
+        def post(self, _url: str, **kwargs) -> FakeResponse:
+            self.request = kwargs["json"]
+            return FakeResponse()
+
+    client = FakeClient()
+    policy = DeepSeekDiagnosticPolicy(api_key="test-key", client=client)
+    decision = policy.select_decision(
+        state=(0.0,) * 12,
+        budget_remaining=10.5,
+        max_steps=10,
+        completed_steps=(),
+        evidence=(),
+        context={"evidence_summary": "ev_1:metric: treatment conversion decreased"},
+    )
+
+    assert decision.action == DiagnosticAction.SLICE_METRICS
+    assert decision.arguments == {"dimension": "channel"}
+    assert client.request is not None
+    assert "evidence_context" in client.request["messages"][1]["content"]
