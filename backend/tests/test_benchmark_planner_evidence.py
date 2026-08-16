@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from benchmarks.experimentops.generators.scenarios import generate_scenarios
-from benchmarks.experimentops.tracks.evidence_finalizer import run_evidence_finalizer_track
-from benchmarks.experimentops.tracks.planner_tools import run_planner_tools_track
+from benchmarks.forensics.generators.scenarios import generate_scenarios
+from benchmarks.forensics.tracks.evidence_finalizer import run_evidence_finalizer_track
+from benchmarks.forensics.tracks.planner_tools import run_planner_tools_track
 
 
 def test_planner_track_compares_checklist_with_current_governance() -> None:

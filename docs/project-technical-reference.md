@@ -1,4 +1,4 @@
-# ExperimentOps Agent 技术学习与实现参考
+# Forensics 技术学习与实现参考
 
 本文定位为日常速查。如果需要从业务入口、完整数据链路一路学习到源码机制和字段字典，请阅读[完整项目学习指南](complete-project-learning-guide.md)。
 
@@ -28,7 +28,7 @@
 | `LLM_MODEL` | `deepseek-chat` | 模型名 |
 | `LLM_API_KEY` | secret | 不得提交或写入日志 |
 | `RUNBOOK_REQUIRED` | `true` | alias 必须通过 readiness |
-| `RUNBOOK_ALIAS` | `experimentops_runbooks` | 运行时只读 alias |
+| `RUNBOOK_ALIAS` | `forensics_runbooks` | 运行时只读 alias |
 | `QDRANT_URL` | `http://qdrant:6333` | Runbook 与记忆向量服务 |
 | `REDIS_URL` | deployment-specific | Celery broker |
 | `DATABASE_URL` | deployment-specific | SQLAlchemy/Alembic URL |

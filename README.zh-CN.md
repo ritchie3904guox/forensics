@@ -1,8 +1,8 @@
-# ExperimentOps Agent
+# Forensics
 
 [English](README.md) | 简体中文
 
-ExperimentOps Agent 是面向在线实验事故的可审计、LLM-first 调查服务。Planner 在受治理的只读工具目录中自适应选择下一次观测，系统持久化证据与假设，独立 Finalizer 再决定提出受控动作建议，还是安全进入 `needs_human`。生产路径要求模型可用且离线 Runbook 索引已通过校验；模型或证据失败不会悄悄切换成启发式诊断。
+Forensics 是面向在线实验事故的可审计、LLM-first 调查服务。Planner 在受治理的只读工具目录中自适应选择下一次观测，系统持久化证据与假设，独立 Finalizer 再决定提出受控动作建议，还是安全进入 `needs_human`。生产路径要求模型可用且离线 Runbook 索引已通过校验；模型或证据失败不会悄悄切换成启发式诊断。FastAPI 同时提供 API、Prometheus 指标和内置的角色化调查控制台。
 
 ## 解决的问题
 
@@ -19,26 +19,27 @@ ExperimentOps Agent 是面向在线实验事故的可审计、LLM-first 调查�
 
 ```text
 告警 -> 持久化 Outbox -> Celery Worker -> 预检与上下文
-     -> LLM Planner -> 一个注册的只读工具 -> 证据账本
+     -> LLM Planner -> 一个注册的只读工具 -> 持久化 Checkpoint
+     -> 证据账本
      -> 更新假设 -> 在预算内继续
-     -> 独立 LLM Finalizer + 证据门
+     -> 独立 LLM Finalizer -> 持久化 Checkpoint -> 证据门
      -> needs_human | completed | awaiting_approval
      -> 显式审批 -> 动作执行器 -> 恢复验证
      -> 人工反馈 -> 经审核的事故记忆
 ```
 
-调查不是固定步骤列表。它会因证据充分、预算耗尽、模型响应无效、依赖不可用或安全边界而停止。`model_decisions`、工具调用、证据、假设、预算、审批和恢复验证都会持久化，并通过 SSE 推送与续传。
+调查不是固定步骤列表。它会因证据充分、预算耗尽、模型响应无效、依赖不可用或安全边界而停止。`model_decisions`、工具调用、证据、假设、预算、审批和恢复验证都会持久化，并通过 SSE 推送与续传。LLM 路径会在 `planner_decided`、`tool_completed` 和 `finalizer_decided` 阶段保存 checkpoint；Worker 重试时复用已完成工作，不重复调用工具，也不重复扣减预算。
 
 ## 核心设计边界
 
 - **生产 LLM-first：** 使用 `AGENT_POLICY=llm` 和 `LLM_REQUIRED=true`。传输重试耗尽、JSON/Schema 非法、Runbook 不可用或结论无证据时，系统返回 readiness 失败或 `needs_human`。
-- **Runbook 离线发布：** 版本化 Markdown 使用 BGE-M3 稠密向量和 BM25 稀疏向量，在 Qdrant 影子 collection 中完成构建与校验，最后原子切换 `experimentops_runbooks` alias。
+- **Runbook 离线发布：** 版本化 Markdown 使用 BGE-M3 稠密向量和 BM25 稀疏向量，在 Qdrant 影子 collection 中完成构建与校验，最后原子切换 `forensics_runbooks` alias。
 - **最小工具目录：** 运行时只开放八个受治理的只读调查工具。审批、暂停、回滚、终结和转人工是工作流状态，不是模型可选择的工具。
 - **真值隔离：** 合成数据隐藏根因不会进入调查上下文。
-- **持久化异步流程：** MySQL 保存领域状态和 Outbox，Redis/Celery 执行任务，SSE 通过 `Last-Event-ID` 重放事件。
+- **持久化异步流程：** MySQL 保存领域状态、Outbox 和版本化调查 checkpoint；Redis/Celery 使用延迟确认和 Worker 丢失重试执行调查；SSE 通过 `Last-Event-ID` 重放事件。
 - **保守的实验策略：** IQL 只研究工具选择，复用相同状态和动作掩码，并以安全转人工结束；它不负责生产根因推断或动作执行。
 
-规范性边界见 [LLM-first ADR](docs/architecture-decisions/2026-08-08-llm-first-agent-boundaries.md) 和 [设计规格](docs/superpowers/specs/2026-08-08-experimentops-llm-first-agent-design.md)。
+规范性边界见 [LLM-first ADR](docs/architecture-decisions/2026-08-08-llm-first-agent-boundaries.md) 和 [设计规格](docs/superpowers/specs/2026-08-08-forensics-llm-first-agent-design.md)。
 
 ## 技术栈
 
@@ -47,7 +48,7 @@ ExperimentOps Agent 是面向在线实验事故的可审计、LLM-first 调查�
 - Celery、Redis
 - Qdrant、BGE-M3、BM25
 - OpenAI-compatible 模型传输，当前配置提供商为 DeepSeek
-- MinIO 原始数据与制品边界
+- 部署栈预置 MinIO 作为对象存储集成边界；默认 Forensics API 尚未开放资产上传路由
 - Nginx 单 VM 网关与 SSE 代理
 - PyTorch 以及可选的 PEFT 对齐实验
 - Prometheus 指标和结构化 JSON 日志
@@ -57,20 +58,24 @@ ExperimentOps Agent 是面向在线实验事故的可审计、LLM-first 调查�
 这条路径启动 LLM-first 服务，需要 Docker Compose、可访问模型端点的网络以及真实 API Key。
 
 ```bash
-git clone <repository-url> research-copilot
-cd research-copilot
+git clone <repository-url> forensics
+cd forensics
 cp .env.example .env
 ```
 
 至少修改：
 
 ```dotenv
+DEMO_MODE=true
+SYNTHETIC_SEED_ON_START=true
 AGENT_POLICY=llm
 LLM_REQUIRED=true
+LLM_PROVIDER=deepseek
+LLM_MODEL=deepseek-chat
 LLM_API_KEY=替换为真实密钥
 JWT_SECRET=替换为至少32字符的随机值
 RUNBOOK_REQUIRED=true
-RUNBOOK_ALIAS=experimentops_runbooks
+RUNBOOK_ALIAS=forensics_runbooks
 ```
 
 必须先启动中间件、迁移数据库并发布 Runbook alias，再启动 API 和 Worker：
@@ -81,13 +86,15 @@ docker compose up -d mysql redis minio minio-init qdrant
 docker compose run --rm migrate
 docker compose run --rm --no-deps runtime-api python -m app.commands.index_runbooks \
   --qdrant-url http://qdrant:6333 \
-  --alias experimentops_runbooks
-curl -fsS http://127.0.0.1:6333/aliases/experimentops_runbooks
-docker compose up -d runtime-api worker
+  --alias forensics_runbooks
+curl -fsS http://127.0.0.1:6333/collections/forensics_runbooks
+docker compose up -d runtime-api
 curl -fsS http://127.0.0.1:8001/readyz
 ```
 
 访问 `http://127.0.0.1:8001`。首次索引可能需要下载 embedding 模型，耗时取决于网络和 CPU。`/healthz` 只代表进程存活；部署是否可接收调查必须以 `/readyz` 为准。
+
+仓库提供的 `.env.example` 默认选择隔离演示模式：自动生成合成用户与数据、在 API 进程内派发 Outbox，并使用确定性的进程内记忆索引。若要验证接近生产的异步路径，请设置 `DEMO_MODE=false`，保持 MySQL、Redis、Qdrant 可用，并执行 `docker compose up -d runtime-api worker`。`SYNTHETIC_SEED_ON_START` 与演示模式相互独立，非测试环境应关闭。
 
 当 `SYNTHETIC_SEED_ON_START=true` 时，演示账号如下：
 
@@ -130,6 +137,8 @@ celery -A app.worker_entrypoint:celery_app worker --loglevel=INFO --concurrency=
 5. 若状态为 `awaiting_approval`，由 Approver 独立检查证据与动作建议。
 6. 审批后核对 `action_executed` 和 `recovery_verified`，再提交确认反馈。
 
+若 Celery Worker 在 LLM 调查期间丢失，重试的 Outbox 任务会读取最新持久化 checkpoint；已完成的工具观测、模型决策和预算消耗会被复用，而不是重新执行。
+
 完整 API 示例见[用户手册](docs/user-manual.md)。Linux 服务部署见[服务器部署指南](docs/server-deployment.md)，Windows 宿主机加隔离 Linux VM 的逐命令 Runbook 见[单 VM 部署方案](docs/single-vm-deployment.md)。
 
 ## 策略与学习模式
@@ -153,17 +162,34 @@ python -m scripts.train_iql
 
 数据字段、DPO 拒绝类型、IQL 状态编码、动作掩码和 checkpoint 兼容规则详见[技术学习资料](docs/project-technical-reference.md)。
 
+## 可复现基准测试
+
+当前 benchmark 包注册了 13 条轨道，覆盖工具授权、证据终结、完整编排、安全、上下文压缩、Runbook RAG、生命周期记忆、模型传输、恢复验证、对齐、IQL、运行时幂等/SSE 续传和 durable checkpoint 恢复。默认套件使用生产组件配合确定性合成输入或 fake transport；真实 LLM、Qdrant/BGE-M3 和训练后模型使用独立命令，结果不能与确定性分数混为一谈。
+
+安装 backend 后，在仓库根目录运行快速确定性套件：
+
+```bash
+python -m benchmarks.forensics.cli generate --profile quick --run-id local-quick
+python -m benchmarks.forensics.cli run --profile quick --all --run-id local-quick
+python -m benchmarks.forensics.cli report --run-id local-quick
+```
+
+生成数据和报告位于 Git 忽略的 `artifacts/benchmarks/`。执行模式、限制和 live 命令见[基准复现手册](docs/benchmarks/README.md)，版本化结果位于 `docs/benchmarks/`。
+
 ## 主要 API
 
 - `GET /healthz`：进程存活
 - `GET /readyz`：数据库、队列、模型和 Runbook 就绪性
+- `GET /metrics`：Prometheus 指标
 - `POST /api/v1/auth/login`
+- `GET /api/v1/auth/me`
 - `GET /api/v1/experiments`、`/api/v1/alerts`、`/api/v1/evaluations`
 - `POST /api/v1/alerts/{alert_id}/investigations`
 - `GET /api/v1/investigations/{id}`
 - `GET /api/v1/investigations/{id}/events`
 - `POST /api/v1/approvals/{approval_id}/decision`
 - `POST /api/v1/investigations/{id}/feedback`
+- `POST /api/v1/demo/reset`：仅 Approver 可调用，并且只在演示模式开放
 
 ## 仓库结构
 
@@ -172,19 +198,20 @@ backend/app/                 运行时、Schema、服务、工具和策略
 backend/runbooks/v1/         版本化 Runbook 源文件
 backend/alembic/             数据库 migration
 backend/tests/               单元、契约、集成和部署测试
+benchmarks/forensics/        确定性与 live benchmark runner
+experiments/                 离线 IQL 与 SFT/DPO 研究流程
 deploy/single-vm/            加固 Compose、Nginx、检查和备份脚本
-experiments/agentic_rl/      仅离线 IQL 环境、训练与评测
 docs/                        架构、学习、运维与决策文档
 specs/workflows/             工作流契约
+artifacts/                   生成报告、模型与 checkpoint（Git 忽略）
 ```
 
 ## 测试
 
 ```bash
-cd backend
-python -m pytest -q
-python -m compileall app
-cd ..
+python -m pytest -q backend/tests
+python -m compileall backend/app benchmarks/forensics
+docker compose config --quiet
 git diff --check
 ```
 
@@ -194,8 +221,9 @@ git diff --check
 
 - 当前事故来自合成实验，不包含生产遥测连接器。
 - 审批后的动作执行器仍是受控演示边界，生产接入前需连接组织自己的变更系统。
+- MinIO 已作为对象存储边界部署，但默认 `app.main` 入口没有资产上传 API。
 - Runbook 建索引和模型调用需要仓库外的网络与计算资源。
-- IQL、SFT、DPO 展示受治理的离线工作流；本文档不发布新的 benchmark 或优越性结论。
+- 确定性、真实模型、真实服务、训练策略和训练模型 benchmark 的含义不同；版本化报告只是特定环境快照，不构成生产准确率保证。
 - 多节点高可用、企业身份、Secret Manager 和灾难恢复仍需继续建设。
 
 ## 文档
@@ -208,3 +236,4 @@ git diff --check
 - [开发历史](docs/development-history.md)
 - [服务器部署指南](docs/server-deployment.md)
 - [单 VM 部署方案](docs/single-vm-deployment.md)
+- [基准复现手册](docs/benchmarks/README.md)

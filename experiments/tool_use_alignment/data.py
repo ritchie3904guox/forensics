@@ -495,7 +495,7 @@ def _metadata(case: AlignmentCase, split: str) -> dict[str, Any]:
         "split": split,
         "category": case.category,
         "role": case.role,
-        "domain": "experimentops",
+        "domain": "forensics",
         "synthetic_data": True,
         "schema_version": SCHEMA_VERSION,
         "runtime_schema": type(case.chosen).__name__,
@@ -689,7 +689,7 @@ def generate_datasets(output_dir: Path, *, seed: int = 42, train_ratio: float = 
         "train_ratio": train_ratio,
         "train_cases": len(train_cases),
         "eval_cases": len(eval_cases),
-        "domain": "experimentops",
+        "domain": "forensics",
         "synthetic_data": True,
         "schema_version": SCHEMA_VERSION,
         "paths": {key: str(path) for key, path in paths.items()},
@@ -697,7 +697,7 @@ def generate_datasets(output_dir: Path, *, seed: int = 42, train_ratio: float = 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate adaptive ExperimentOps Planner/Finalizer SFT and DPO data.")
+    parser = argparse.ArgumentParser(description="Generate adaptive Forensics Planner/Finalizer SFT and DPO data.")
     parser.add_argument("--output-dir", type=Path, default=Path("experiments/tool_use_alignment/data"))
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--train-ratio", type=float, default=0.75)

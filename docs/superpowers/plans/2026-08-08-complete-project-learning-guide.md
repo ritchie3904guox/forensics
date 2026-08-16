@@ -1,8 +1,8 @@
-# Complete ExperimentOps Learning Guide Implementation Plan
+# Complete Forensics Learning Guide Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Create one source-verified, progressive Chinese learning guide that explains the complete current ExperimentOps production framework from user entry to final output, with deep module mechanics, full production data dictionaries, diagrams, tests, and a clearly separated historical-module appendix.
+**Goal:** Create one source-verified, progressive Chinese learning guide that explains the complete current Forensics production framework from user entry to final output, with deep module mechanics, full production data dictionaries, diagrams, tests, and a clearly separated historical-module appendix.
 
 **Architecture:** `docs/complete-project-learning-guide.md` is the canonical long-form textbook. Existing README files and `docs/project-technical-reference.md` remain concise navigation/quick-reference surfaces and link to the textbook. `backend/tests/test_documentation.py` becomes the executable documentation contract for chapter order, source-symbol coverage, production fields, historical-module labeling, local links, and obsolete-claim rejection.
 
@@ -15,7 +15,7 @@
 - Follow `docs/superpowers/specs/2026-08-08-complete-project-learning-guide-design.md` exactly.
 - Create `docs/complete-project-learning-guide.md`; do not replace the existing technical quick reference.
 - The primary audience has Python fundamentals; teach progressively from business context to source-level mechanics.
-- Cover the current `app.main` ExperimentOps runtime deeply; place unassembled Research Copilot modules in a separately labeled appendix.
+- Cover the current `app.main` Forensics runtime deeply; place unassembled Forensics modules in a separately labeled appendix.
 - Use source paths plus class/function names, not fixed line-number references.
 - Give full field dictionaries for production-chain API, persistence, Agent, model, evidence, Runbook, memory, Outbox/SSE, approval/readiness, and IQL checkpoint structures.
 - Explain the role, source location, dependencies, replacement boundary, and failure impact of every listed technology.
@@ -23,7 +23,7 @@
 - Do not modify runtime code, deployment configuration, training code, Qdrant behavior, tools, Orchestrator, or benchmark artifacts.
 - Do not add benchmark numbers, silent heuristic fallback claims, fixed-step claims, or claims that the production chain is complete without required LLM/Qdrant dependencies.
 - Preserve unrelated dirty paths: `AGENTS.md`, `.demo-venv/`, `.obsidian/`, and `docs/additional-explanation.md`.
-- Run tests from `D:\python-projects\research-copilot\backend` with `..\.demo-venv\Scripts\python.exe` because the repository `.venv` currently points to a missing interpreter.
+- Run tests from `D:\python-projects\forensics\backend` with `..\.demo-venv\Scripts\python.exe` because the repository `.venv` currently points to a missing interpreter.
 - Stage only the files explicitly listed by each task.
 
 ## File Map
@@ -102,7 +102,7 @@ Add `LEARNING_GUIDE` to `DOCUMENTS` so the existing local-link test validates ev
 Run:
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py -q
 ```
 
@@ -110,7 +110,7 @@ Expected: FAIL because `docs/complete-project-learning-guide.md` does not exist 
 
 - [ ] **Step 3: Create the ordered skeleton**
 
-Create `docs/complete-project-learning-guide.md` with the title, a short statement that the current production framework is ExperimentOps, and all nineteen exact `##` headings in order. Under every heading write one sentence defining that chapter's scope; do not add filler text solely to increase length.
+Create `docs/complete-project-learning-guide.md` with the title, a short statement that the current production framework is Forensics, and all nineteen exact `##` headings in order. Under every heading write one sentence defining that chapter's scope; do not add filler text solely to increase length.
 
 - [ ] **Step 4: Add the three navigation links**
 
@@ -135,7 +135,7 @@ At the beginning of `docs/project-technical-reference.md`, add:
 - [ ] **Step 5: Run the structural contract to verify green state**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py -q
 ```
 
@@ -144,10 +144,10 @@ Expected: all documentation tests pass, including ordered headings, navigation, 
 - [ ] **Step 6: Commit the green skeleton contract and navigation**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 git add -- backend/tests/test_documentation.py docs/complete-project-learning-guide.md README.md README.zh-CN.md docs/project-technical-reference.md
 git diff --cached --check
-git commit -m "docs: scaffold complete experimentops learning guide"
+git commit -m "docs: scaffold complete forensics learning guide"
 ```
 
 ---
@@ -174,7 +174,7 @@ def test_complete_learning_guide_covers_foundation_and_entrypoints() -> None:
         "app.main:app",
         "app.worker_entrypoint:celery_app",
         "app.commands.index_runbooks",
-        "experimentops.html",
+        "forensics.html",
         "FastAPI",
         "Pydantic",
         "SQLAlchemy",
@@ -199,7 +199,7 @@ def test_complete_learning_guide_covers_foundation_and_entrypoints() -> None:
 Run:
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py::test_complete_learning_guide_covers_foundation_and_entrypoints -q
 ```
 
@@ -215,9 +215,9 @@ backend/app/experiment_config.py
 backend/app/experiment_main.py
 backend/app/experiment_auth.py
 backend/app/experiment_schemas.py
-backend/app/static/experimentops.html
-backend/app/static/experimentops.js
-backend/app/static/experimentops.css
+backend/app/static/forensics.html
+backend/app/static/forensics.js
+backend/app/static/forensics.css
 backend/app/worker_entrypoint.py
 backend/app/celery_worker.py
 backend/app/outbox.py
@@ -234,7 +234,7 @@ Write chapter 1 with audience, prerequisites, three-layer reading path, source-r
 
 - [ ] **Step 4: Write chapters 2–4 with project value, scenarios, and detailed technology roles**
 
-Chapter 2 must compare ExperimentOps with chatbots, fixed workflows, and pure RAG. Chapter 3 must cover business cost, six synthetic scenario families, suitable/unsuitable use, and production gaps.
+Chapter 2 must compare Forensics with chatbots, fixed workflows, and pure RAG. Chapter 3 must cover business cost, six synthetic scenario families, suitable/unsuitable use, and production gaps.
 
 Chapter 4 must give each technology its own subsection and the seven required answers: generic problem, current project role, source/config, upstream/downstream, rationale, replacement boundary, failure impact. Cover Python, FastAPI, Pydantic, SQLAlchemy, Alembic, MySQL, Redis, Celery, Outbox, Qdrant, BGE-M3, BM25, DeepSeek/OpenAI-compatible transport, MinIO, Nginx, Prometheus/logging, PyTorch/PEFT/TRL/datasets/accelerate, pytest, and Docker Compose.
 
@@ -255,7 +255,7 @@ Explain Demo versus non-Demo injection, schema creation, synthetic seeding, inli
 
 - [ ] **Step 6: Write chapter 6 from actual frontend behavior**
 
-Trace `experimentops.html` regions and every API call/event behavior in `experimentops.js`: login/token, experiment/alert/evaluation loading, investigation creation/idempotency, detail rendering, hypothesis/evidence/model-decision presentation, SSE terminal-state handling, `needs_human`, approval, recovery fields, and Demo reset. State explicitly that this is a native static HTML/CSS/JavaScript console served by FastAPI, not a separately built SPA.
+Trace `forensics.html` regions and every API call/event behavior in `forensics.js`: login/token, experiment/alert/evaluation loading, investigation creation/idempotency, detail rendering, hypothesis/evidence/model-decision presentation, SSE terminal-state handling, `needs_human`, approval, recovery fields, and Demo reset. State explicitly that this is a native static HTML/CSS/JavaScript console served by FastAPI, not a separately built SPA.
 
 - [ ] **Step 7: Write chapter 7 as a step-by-step I/O ledger**
 
@@ -266,7 +266,7 @@ The chapter must explain the immediate API output (`202`, `pending`, investigati
 - [ ] **Step 8: Run the foundation and full documentation contracts**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py -q
 ```
 
@@ -275,10 +275,10 @@ Expected: all tests currently present pass. Deep production and history contract
 - [ ] **Step 9: Commit the foundation chapters and green coverage test**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 git add -- docs/complete-project-learning-guide.md backend/tests/test_documentation.py
 git diff --cached --check
-git commit -m "docs: explain experimentops architecture and data flow"
+git commit -m "docs: explain forensics architecture and data flow"
 ```
 
 ---
@@ -334,7 +334,7 @@ def test_complete_learning_guide_covers_runtime_symbols_fields_and_tools() -> No
 - [ ] **Step 2: Run the production coverage contract to verify red state**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py::test_complete_learning_guide_covers_runtime_symbols_fields_and_tools -q
 ```
 
@@ -401,7 +401,7 @@ backend/app/observability.py
 backend/alembic/versions/*.py
 ```
 
-Explain all ExperimentOps tables and relationships, transaction boundaries, Outbox leasing/dispatch, late acknowledgement, retry/idempotency, SSE persistence/`Last-Event-ID`, optimistic investigation version, ApprovalDecisionRequest, ActionExecutionResult, RecoveryVerificationResult, and why `action_executed` differs from `recovery_verified`.
+Explain all Forensics tables and relationships, transaction boundaries, Outbox leasing/dispatch, late acknowledgement, retry/idempotency, SSE persistence/`Last-Event-ID`, optimistic investigation version, ApprovalDecisionRequest, ActionExecutionResult, RecoveryVerificationResult, and why `action_executed` differs from `recovery_verified`.
 
 Include a core-table relationship diagram and approval/action/recovery sequence diagram.
 
@@ -431,7 +431,7 @@ For JSON payload fields, enumerate known keys per event or tool. Mark values tru
 - [ ] **Step 8: Run source-symbol and documentation contracts**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py tests/test_tool_registry.py tests/test_adaptive_orchestrator.py tests/test_investigation_ledger.py tests/test_runbook_index.py tests/test_incident_memory.py tests/test_async_lifecycle_integration.py -q
 ```
 
@@ -440,10 +440,10 @@ Expected: all selected tests pass. If a documented field or state differs from s
 - [ ] **Step 9: Commit the production deep dives and green coverage contract**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 git add -- docs/complete-project-learning-guide.md backend/tests/test_documentation.py
 git diff --cached --check
-git commit -m "docs: detail experimentops runtime modules and schemas"
+git commit -m "docs: detail forensics runtime modules and schemas"
 ```
 
 ---
@@ -485,7 +485,7 @@ def test_complete_learning_guide_covers_learning_history_and_boundaries() -> Non
 Run:
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py::test_complete_learning_guide_covers_learning_history_and_boundaries -q
 ```
 
@@ -536,10 +536,10 @@ backend/app/semantic_store.py
 backend/app/vector_store.py
 backend/app/mcp_client.py
 backend/app/live_tools.py
-specs/workflows/research-copilot.yaml
+specs/workflows/forensics.yaml
 ```
 
-Write chapter 18 with a prominent statement containing the exact text `当前未由 `app.main` 装配`. Group the modules by research/project API, asset/document pipeline, generic memory/vector stack, MCP/live tools, and workflow spec. For each group describe original purpose, current assembly status, relationship to ExperimentOps, reusable ideas, and misleading assumptions to avoid.
+Write chapter 18 with a prominent statement containing the exact text `当前未由 `app.main` 装配`. Group the modules by research/project API, asset/document pipeline, generic memory/vector stack, MCP/live tools, and workflow spec. For each group describe original purpose, current assembly status, relationship to Forensics, reusable ideas, and misleading assumptions to avoid.
 
 - [ ] **Step 6: Write glossary and bidirectional source/test index**
 
@@ -552,7 +552,7 @@ Confirm the README English/Chinese and quick-reference links created in Task 1 s
 - [ ] **Step 8: Run the complete documentation contract**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py tests/test_single_vm_deployment.py -q
 ```
 
@@ -561,10 +561,10 @@ Expected: all tests pass, including line count, chapter order, symbols, fields, 
 - [ ] **Step 9: Commit the completed guide and green final contract**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 git add -- docs/complete-project-learning-guide.md backend/tests/test_documentation.py
 git diff --cached --check
-git commit -m "docs: complete experimentops learning guide"
+git commit -m "docs: complete forensics learning guide"
 ```
 
 ---
@@ -582,7 +582,7 @@ git commit -m "docs: complete experimentops learning guide"
 - [ ] **Step 1: Run placeholder, obsolete-claim, and accidental-number scans**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 rg -n -i 'T[B]D|T[O]DO|稍后[补]充|待[定]|固定五步|自动回退到启发式策略|无需 LLM|不需要 Qdrant' docs/complete-project-learning-guide.md
 rg -n '\b[0-9]+(\.[0-9]+)?%\b|[0-9]+ 个 episode|[0-9]+ episodes' docs/complete-project-learning-guide.md
 ```
@@ -592,7 +592,7 @@ Expected: no output. Version numbers, port numbers, dimensions, budgets, counts 
 - [ ] **Step 2: Run focused runtime-boundary tests**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py tests/test_single_vm_deployment.py tests/test_default_entrypoint.py tests/test_readiness.py tests/test_tool_registry.py tests/test_adaptive_orchestrator.py tests/test_investigation_ledger.py tests/test_runbook_index.py tests/test_incident_memory.py tests/test_async_lifecycle_integration.py tests/test_tool_use_alignment.py tests/test_agentic_rl.py -q
 ```
 
@@ -601,7 +601,7 @@ Expected: all selected tests pass.
 - [ ] **Step 3: Run link and whitespace verification**
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py::test_documentation_relative_links_resolve -q
 Set-Location ..
 git diff --check

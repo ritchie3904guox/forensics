@@ -38,7 +38,7 @@ async def login(client: httpx.AsyncClient, role: str) -> str:
     return response.json()["access_token"]
 
 
-def test_alembic_baseline_creates_experimentops_schema(tmp_path: Path) -> None:
+def test_alembic_baseline_creates_forensics_schema(tmp_path: Path) -> None:
     backend_root = Path(__file__).parents[1]
     database = tmp_path / "migration.db"
     config = Config(str(backend_root / "alembic.ini"))
@@ -48,7 +48,14 @@ def test_alembic_baseline_creates_experimentops_schema(tmp_path: Path) -> None:
     command.upgrade(config, "head")
 
     tables = set(inspect(create_engine(f"sqlite:///{database.as_posix()}")).get_table_names())
-    assert {"experiments", "investigations", "outbox_events", "incident_memories", "evaluation_runs"} <= tables
+    assert {
+        "experiments",
+        "investigations",
+        "investigation_checkpoints",
+        "outbox_events",
+        "incident_memories",
+        "evaluation_runs",
+    } <= tables
     assert "alembic_version" in tables
 
 
@@ -94,8 +101,8 @@ async def test_metrics_trace_validation_and_security_headers(tmp_path: Path) -> 
     assert invalid.headers["X-Content-Type-Options"] == "nosniff"
     assert "default-src 'self'" in invalid.headers["Content-Security-Policy"]
     assert metrics.status_code == 200
-    assert "experimentops_http_requests_total" in metrics.text
-    assert "experimentops_policy_degradations_total" in metrics.text
+    assert "forensics_http_requests_total" in metrics.text
+    assert "forensics_policy_degradations_total" in metrics.text
 
 
 async def test_expired_jwt_is_rejected(tmp_path: Path) -> None:

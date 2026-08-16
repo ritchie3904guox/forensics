@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from benchmarks.experimentops.config import BenchmarkProfile, profile_config
-from benchmarks.experimentops.schemas import (
+from benchmarks.forensics.config import BenchmarkProfile, profile_config
+from benchmarks.forensics.schemas import (
     BenchmarkCase,
     BenchmarkManifest,
     MetricComparison,
@@ -123,8 +123,8 @@ def test_manifest_redacts_secret_like_environment_values() -> None:
         repository_commit="abc123",
         dirty_worktree=True,
         profile=BenchmarkProfile.QUICK,
-        generator_version="experimentops-synthetic-v2",
-        schema_version="experimentops-benchmark-v1",
+        generator_version="forensics-synthetic-v2",
+        schema_version="forensics-benchmark-v1",
         tool_registry_fingerprint="fingerprint",
         seed=42,
         repeats=1,

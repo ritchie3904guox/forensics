@@ -2,7 +2,7 @@
 
 - 日期：2026-08-08
 - 状态：Accepted
-- 权威规格：`docs/superpowers/specs/2026-08-08-experimentops-llm-first-agent-design.md`
+- 权威规格：`docs/superpowers/specs/2026-08-08-forensics-llm-first-agent-design.md`
 
 ## 决策 1：五类阶段不是固定五步
 

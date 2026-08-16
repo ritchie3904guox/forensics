@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 
-os.environ["DATABASE_URL"] = "sqlite:////tmp/research_copilot_memory_test.db"
+os.environ["DATABASE_URL"] = "sqlite:////tmp/forensics_memory_test.db"
 os.environ["VECTOR_STORE_PROVIDER"] = "stub"
 os.environ["EMBEDDING_PROVIDER"] = "stub"
 os.environ["LLM_PROVIDER"] = "stub"

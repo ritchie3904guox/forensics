@@ -1,6 +1,6 @@
-# ExperimentOps Agent 系统架构
+# Forensics 系统架构
 
-本文描述当前 LLM-first 运行时架构。规范冲突时，以 [LLM-first 边界 ADR](architecture-decisions/2026-08-08-llm-first-agent-boundaries.md) 和[设计规格](superpowers/specs/2026-08-08-experimentops-llm-first-agent-design.md)为准。
+本文描述当前 LLM-first 运行时架构。规范冲突时，以 [LLM-first 边界 ADR](architecture-decisions/2026-08-08-llm-first-agent-boundaries.md) 和[设计规格](superpowers/specs/2026-08-08-forensics-llm-first-agent-design.md)为准。
 
 ## 1. 架构目标
 
@@ -23,8 +23,8 @@ Browser / API client
         |
      FastAPI ---- MySQL (domain state, outbox, audit)
         |  \
-        |   \---- Qdrant alias: experimentops_runbooks
-        |          Qdrant collection: experimentops_memories
+        |   \---- Qdrant alias: forensics_runbooks
+        |          Qdrant collection: forensics_memories
         |
       Redis ---- Celery worker ---- LLM provider
                                   |
@@ -50,8 +50,8 @@ MySQL 保存实验、告警、调查、步骤、证据、假设、`model_decisio
 
 Qdrant 有两个不同用途：
 
-- `experimentops_runbooks` 是离线构建并以 alias 发布的只读知识索引；
-- `experimentops_memories` 保存经过生命周期治理的事故记忆向量。
+- `forensics_runbooks` 是离线构建并以 alias 发布的只读知识索引；
+- `forensics_memories` 保存经过生命周期治理的事故记忆向量。
 
 运行时不创建或修复 Runbook collection。alias 缺失、维度错误、manifest 不匹配或 payload index 缺失都会使 readiness 失败。
 
@@ -130,9 +130,9 @@ Runbook 源位于 `backend/runbooks/v1/`，catalog 声明文档 ID、版本、�
 1. 验证 catalog 与 Markdown；
 2. 确定性切块并计算内容 hash；
 3. 生成 BGE-M3 稠密向量和 BM25 稀疏向量；
-4. 写入 `experimentops_runbooks__build_<hash>` 影子 collection；
+4. 写入 `forensics_runbooks__build_<hash>` 影子 collection；
 5. 写入 manifest 并检查点数、维度、payload index；
-6. 原子切换 `experimentops_runbooks` alias。
+6. 原子切换 `forensics_runbooks` alias。
 
 相同内容重复构建是幂等的。失败不会覆盖当前 alias。运行时只查询 alias，返回带文档 ID、版本、来源和 chunk 的 citation。
 

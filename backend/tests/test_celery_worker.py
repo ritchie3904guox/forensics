@@ -42,7 +42,7 @@ def test_celery_worker_uses_late_ack_and_rejects_work_on_worker_loss(monkeypatch
 
     celery_app = build_celery_app("redis://redis:6379/0", "redis://redis:6379/1")
 
-    assert celery_app.name == "experimentops"
+    assert celery_app.name == "forensics"
     assert celery_app.conf["task_acks_late"] is True
     assert celery_app.conf["task_reject_on_worker_lost"] is True
     assert celery_app.conf["worker_prefetch_multiplier"] == 1
@@ -71,7 +71,7 @@ def test_api_queue_message_contains_no_database_or_model_credentials(monkeypatch
 
     queue.enqueue()
 
-    assert queue.celery_app.sent == [("experimentops.dispatch_outbox", (), {})]
+    assert queue.celery_app.sent == [("forensics.dispatch_outbox", (), {})]
 
 
 def test_worker_retry_reclaims_the_same_outbox_event(experiment_store) -> None:

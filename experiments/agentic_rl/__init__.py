@@ -1,4 +1,4 @@
-"""Offline-only ExperimentOps IQL data and optimization utilities."""
+"""Offline-only Forensics IQL data and optimization utilities."""
 
 from experiments.agentic_rl.offline import (
     IQLConfig,

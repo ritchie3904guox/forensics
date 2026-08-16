@@ -8,9 +8,13 @@ __pycache__/
 # Virtual environments
 .venv/
 venv/
+.demo-venv/
 
 # Environment files
 .env
+.env.*
+!.env.example
+!**/.env.example
 deploy/single-vm/.env
 deploy/single-vm/backups/
 deploy/single-vm/certs/
@@ -18,15 +22,22 @@ deploy/single-vm/certs/
 # Local model assets
 models/
 
+docs/
+
 # Local runtime state
 data/
-experiment_ops.db
-backend/experiment_ops.db
+forensics.db
+backend/forensics.db
 backend/artifacts/iql/*.pt
+artifacts/
 artifacts/benchmarks/
 artifacts/models/
 artifacts/hf/
 .codex
+
+# Local editor state and repository backups
+.obsidian/
+*.bundle
 
 # Local SFT/DPO experiment artifacts
 experiments/tool_use_alignment/data/
@@ -38,7 +49,17 @@ experiments/tool_use_alignment/**/*.bin
 # Test and type-check caches
 .pytest_cache/
 .mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
 .coverage
+coverage.xml
+htmlcov/
+
+# Build and runtime noise
+build/
+dist/
+*.log
 
 # Editor and OS files
 .vscode/

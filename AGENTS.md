@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-This repository is centered on `code/research_copilot/`.
+This repository is centered on `code/forensics/`.
 
 - `backend/app/`: FastAPI runtime code.
   - `main.py`: API routes and app bootstrap.
@@ -11,7 +11,7 @@ This repository is centered on `code/research_copilot/`.
   - `config.py`: environment-backed settings.
 - `backend/Dockerfile`, `backend/pyproject.toml`: backend packaging and container build.
 - `docs/`: architecture and roadmap notes.
-- `specs/workflows/`: workflow contracts such as `research-copilot.yaml`.
+- `specs/workflows/`: workflow contracts such as `forensics.yaml`.
 - `.env.example`: local configuration template.
 
 Keep new runtime code inside `backend/app/` unless you are adding tests or documentation.

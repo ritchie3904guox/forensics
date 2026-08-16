@@ -1,10 +1,10 @@
-# ExperimentOps Agent 用户手册
+# Forensics 用户手册
 
 本手册面向 Operator、Analyst、Approver 和 API 使用者。它说明如何判断服务可用、发起调查、阅读证据、处理转人工、审批动作、验证恢复和提交反馈。
 
 ## 1. 访问前检查
 
-浏览器地址由部署者提供。本地 Docker 通常是 `http://127.0.0.1:8001`，单 VM 通常通过 Nginx 的 `http://experimentops.local` 访问。
+浏览器地址由部署者提供。本地 Docker 通常是 `http://127.0.0.1:8001`，单 VM 通常通过 Nginx 的 `http://forensics.local` 访问。
 
 先检查：
 
@@ -204,7 +204,7 @@ curl -fsS -X POST \
 
 ### 页面打开但不能开始调查
 
-检查 `/readyz`。数据库、Redis、模型或 `experimentops_runbooks` alias 任一必需依赖不可用都会阻止正常服务。
+检查 `/readyz`。数据库、Redis、模型或 `forensics_runbooks` alias 任一必需依赖不可用都会阻止正常服务。
 
 ### 调查停在 pending
 

@@ -19,7 +19,7 @@ target_metadata = ExperimentBase.metadata
 def resolve_database_url() -> str:
     configured_url = config.get_main_option("sqlalchemy.url")
     environment_url = os.getenv("DATABASE_URL")
-    if environment_url and configured_url == "sqlite:///./experiment_ops.db":
+    if environment_url and configured_url == "sqlite:///./forensics.db":
         config.set_main_option("sqlalchemy.url", environment_url.replace("%", "%%"))
         return environment_url
     return configured_url

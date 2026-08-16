@@ -1,6 +1,6 @@
 from app.experiment_domain import ScenarioType
 from app.simulator import generate_scenario
-from benchmarks.experimentops.tracks.orchestrator import run_orchestrator_track, scripted_planner_for_scenario
+from benchmarks.forensics.tracks.orchestrator import run_orchestrator_track, scripted_planner_for_scenario
 
 
 def test_orchestrator_track_runs_production_baseline_and_adaptive_loop() -> None:

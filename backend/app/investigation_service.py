@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from typing import Callable
 from uuid import uuid4
 
 from sqlalchemy import select
 
 from app.action_executor import SyntheticActionExecutor
+from app.adaptive_orchestrator import InvestigationRuntimeCheckpoint
 from app.experiment_store import (
     ActionExecutionRecord,
     ApprovalRequestRecord,
@@ -13,6 +15,7 @@ from app.experiment_store import (
     ExperimentStore,
     HypothesisRecord,
     IdempotencyRecord,
+    InvestigationCheckpointRecord,
     InvestigationEventRecord,
     InvestigationRecord,
     InvestigationStepRecord,
@@ -42,11 +45,13 @@ class InvestigationService:
         action_executor: SyntheticActionExecutor | None = None,
         memory_repository: PersistentIncidentMemoryRepository | None = None,
         policy_router: InvestigationPolicyRouter | None = None,
+        checkpoint_observer: Callable[[InvestigationRuntimeCheckpoint], None] | None = None,
     ):
         self.store = store
         self.action_executor = action_executor or SyntheticActionExecutor(store)
         self.memory_repository = memory_repository or PersistentIncidentMemoryRepository(store)
         self.policy_router = policy_router or InvestigationPolicyRouter()
+        self.checkpoint_observer = checkpoint_observer
 
     def run_if_needed(self, investigation_id: str) -> dict:
         if self.store.has_investigation_steps(investigation_id):
@@ -86,18 +91,78 @@ class InvestigationService:
         experiment_id = self.store.experiment_id_for_investigation(investigation_id)
         experiment_data = self.store.experiment_data_for_investigation(investigation_id)
         recalled = self.memory_repository.search(
-            "ExperimentOps checkout conversion anomaly diagnosis",
-            tags={"product": "experimentops"},
+            "Forensics checkout conversion anomaly diagnosis",
+            tags={"product": "forensics"},
             limit=3,
         )
         recalled_memories = tuple((item.memory.id, item.memory.text) for item in recalled)
         with self.store.session_factory() as db:
             requested_policy = db.get(InvestigationRecord, investigation_id).policy
+            stored_checkpoint = db.get(InvestigationCheckpointRecord, investigation_id)
+            resume_checkpoint = stored_checkpoint.payload if stored_checkpoint is not None else None
+        if stored_checkpoint is not None and stored_checkpoint.status == "active":
+            with self.store.session_factory.begin() as db:
+                checkpoint = db.get(InvestigationCheckpointRecord, investigation_id)
+                if checkpoint is not None:
+                    checkpoint.resume_count += 1
+
+        def persist_checkpoint(checkpoint: InvestigationRuntimeCheckpoint) -> None:
+            payload = checkpoint.model_dump(mode="json")
+            with self.store.session_factory.begin() as db:
+                investigation = db.get(InvestigationRecord, investigation_id)
+                if investigation is None:
+                    raise LookupError("Investigation not found")
+                stored = db.get(InvestigationCheckpointRecord, investigation_id)
+                version = 1 if stored is None else stored.version + 1
+                if stored is None:
+                    stored = InvestigationCheckpointRecord(
+                        investigation_id=investigation_id,
+                        version=version,
+                        schema_version=checkpoint.schema_version,
+                        stage=checkpoint.stage,
+                        status="completed" if checkpoint.stage == "completed" else "active",
+                        budget_remaining=checkpoint.budget_remaining,
+                        step_sequence=len(checkpoint.steps),
+                        model_decision_sequence=len(checkpoint.model_decisions),
+                        payload=payload,
+                    )
+                    db.add(stored)
+                else:
+                    stored.version = version
+                    stored.schema_version = checkpoint.schema_version
+                    stored.stage = checkpoint.stage
+                    stored.status = "completed" if checkpoint.stage == "completed" else "active"
+                    stored.budget_remaining = checkpoint.budget_remaining
+                    stored.step_sequence = len(checkpoint.steps)
+                    stored.model_decision_sequence = len(checkpoint.model_decisions)
+                    stored.payload = payload
+                investigation.budget_remaining = checkpoint.budget_remaining
+                investigation.reasoning_phase = self._checkpoint_reasoning_phase(checkpoint.stage)
+                investigation.version += 1
+                db.add(
+                    InvestigationEventRecord(
+                        event_key=f"{investigation_id}:checkpoint:{version}",
+                        investigation_id=investigation_id,
+                        event_type="investigation.checkpointed",
+                        payload={
+                            "checkpoint_version": version,
+                            "checkpoint_stage": checkpoint.stage,
+                            "budget_remaining": checkpoint.budget_remaining,
+                            "step_sequence": len(checkpoint.steps),
+                            "model_decision_sequence": len(checkpoint.model_decisions),
+                        },
+                    )
+                )
+            if self.checkpoint_observer is not None:
+                self.checkpoint_observer(checkpoint)
+
         result = self.policy_router.run(
             requested_policy,
             experiment_data,
             recalled_memories=recalled_memories,
             trace_scope=investigation_id,
+            resume_checkpoint=resume_checkpoint,
+            checkpoint_callback=persist_checkpoint if requested_policy == "llm" else None,
         )
 
         with self.store.session_factory.begin() as db:
@@ -352,6 +417,14 @@ class InvestigationService:
         self.memory_repository.settle_persisted_detail(detail, experiment_id=experiment_id)
         return detail
 
+    @staticmethod
+    def _checkpoint_reasoning_phase(stage: str) -> str:
+        if stage == "preflight":
+            return "preflight"
+        if stage.startswith("finalizer") or stage == "completed":
+            return "synthesis"
+        return "adaptive_investigation"
+
     def decide_approval(
         self,
         *,
@@ -602,7 +675,7 @@ class InvestigationService:
             IncidentMemory(
                 id=f"memory_{feedback.id}",
                 text=(
-                    f"ExperimentOps checkout conversion investigation {investigation_id} "
+                    f"Forensics checkout conversion investigation {investigation_id} "
                     f"diagnosed root cause {confirmed_root_cause}."
                 ),
                 memory_type="episodic_incident",
@@ -610,7 +683,7 @@ class InvestigationService:
                 confidence=1.0,
                 provenance_ids=(feedback.id,),
                 tags={
-                    "product": "experimentops",
+                    "product": "forensics",
                     "experiment_id": experiment_id,
                     "subject": investigation_id,
                     "predicate": "root_cause",

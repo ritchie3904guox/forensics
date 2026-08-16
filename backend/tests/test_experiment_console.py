@@ -25,10 +25,10 @@ async def test_console_root_exposes_real_experiment_workflow(tmp_path: Path) -> 
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/")
-            script = await client.get("/static/experimentops.js")
+            script = await client.get("/static/forensics.js")
 
     assert response.status_code == 200
-    assert "ExperimentOps" in response.text
+    assert "Forensics" in response.text
     assert "合成数据" in response.text
     assert 'id="experiment-list"' in response.text
     assert 'id="investigation-trace"' in response.text
@@ -49,7 +49,7 @@ async def test_console_root_exposes_real_experiment_workflow(tmp_path: Path) -> 
     assert "knowledge_versions" in script.text
 
 
-async def test_removed_research_copilot_routes_are_not_exposed(tmp_path: Path) -> None:
+async def test_removed_forensics_routes_are_not_exposed(tmp_path: Path) -> None:
     app = create_experiment_app(
         database_url=f"sqlite:///{(tmp_path / 'removed.db').as_posix()}",
         jwt_secret="test-secret-with-at-least-thirty-two-bytes",

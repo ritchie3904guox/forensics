@@ -1,4 +1,4 @@
-# ExperimentOps 完整项目学习教材设计
+# Forensics 完整项目学习教材设计
 
 **日期：** 2026-08-08
 
@@ -14,7 +14,7 @@
 - 用户从哪里进入，Agent 从哪里开始，最终结果从哪里输出；
 - 一次调查如何跨越前端、API、数据库、Outbox、Worker、模型、工具、证据、审批和记忆；
 - 每个模块的内部机制、结构化数据、失败路径和安全边界；
-- 当前真正装配的 ExperimentOps 生产框架与仓库遗留 Research Copilot 模块有何区别；
+- 当前真正装配的 Forensics 生产框架与仓库遗留 Forensics 模块有何区别；
 - 如何沿源码和测试继续学习、调试及安全扩展。
 
 本设计新增一份自包含的主教材，消除知识碎片化。现有文档继续承担速查、运维和规范职责，不被主教材替换。
@@ -26,7 +26,7 @@
 主教材必须：
 
 1. 以具备 Python 基础的读者为起点，分层推进到源码级理解；
-2. 深入讲解当前由 `app.main` 装配的 ExperimentOps 生产链路；
+2. 深入讲解当前由 `app.main` 装配的 Forensics 生产链路；
 3. 从用户启动调查一直追踪到安全终点、审批、恢复和反馈；
 4. 逐项解释技术栈在本项目中的实际职责、调用位置、替换边界和失效影响；
 5. 对生产链路关键结构提供全量字段字典；
@@ -43,7 +43,7 @@
 - 修改模型后端、Qdrant 运行机制、工具注册、Orchestrator、SFT/DPO、IQL 或 benchmark；
 - 重复粘贴服务器和单 VM 部署文档的全部命令；
 - 发布新的 benchmark 数字、效果优越性或未经真实验收的生产声明；
-- 把历史 Research Copilot 模块描述为当前生产能力；
+- 把历史 Forensics 模块描述为当前生产能力；
 - 大段复制源码或绑定大量易失效行号；
 - 执行 Step 14 的真实 Qdrant、真实 DeepSeek 或完整外部验收。
 
@@ -75,7 +75,7 @@ backend/app/adaptive_orchestrator.py
 
 ### 4.1 主体范围
 
-主体详细覆盖当前 ExperimentOps 生产框架：
+主体详细覆盖当前 Forensics 生产框架：
 
 - `app.main` 和 `create_experiment_app` 装配；
 - FastAPI 页面、认证、API、SSE、health/readiness；
@@ -92,16 +92,16 @@ backend/app/adaptive_orchestrator.py
 
 ### 4.2 历史附录范围
 
-以下未由当前 `app.main` 装配的早期 Research Copilot 模块只在附录介绍：
+以下未由当前 `app.main` 装配的早期 Forensics 模块只在附录介绍：
 
 - `models.py`、`db_models.py` 和通用 research 数据模型；
 - `services.py` 中的研究规划、检索、回答和通用 Agent 辅助；
 - `asset_ingest.py`、`document_processing.py`；
 - `memory_manager.py`、`semantic_store.py`、`vector_store.py`；
 - `mcp_client.py`、`live_tools.py`；
-- `specs/workflows/research-copilot.yaml`。
+- `specs/workflows/forensics.yaml`。
 
-附录必须对每组模块说明原始职责、当前装配状态、与 ExperimentOps 的关系、可复用思想以及不可误认的能力。附录不对每个历史结构做全量字段字典。
+附录必须对每组模块说明原始职责、当前装配状态、与 Forensics 的关系、可复用思想以及不可误认的能力。附录不对每个历史结构做全量字段字典。
 
 ## 5. 文档组织方案
 
@@ -214,7 +214,7 @@ backend/app/adaptive_orchestrator.py
 - pytest；
 - Docker Compose。
 
-MinIO 当前位于平台存储边界，但 ExperimentOps 主调查链路不应被误写为每轮都直接使用 MinIO。教材必须区分“已装配主链路”“基础设施边界”和“历史模块用途”。
+MinIO 当前位于平台存储边界，但 Forensics 主调查链路不应被误写为每轮都直接使用 MinIO。教材必须区分“已装配主链路”“基础设施边界”和“历史模块用途”。
 
 ## 8. 核心模块统一模板
 
@@ -334,14 +334,14 @@ Android 支付回归贯穿全书：
 6. 事故记忆生命周期图；
 7. 审批、执行与恢复时序图；
 8. 在线运行、对齐训练和 IQL 离线边界图；
-9. ExperimentOps 核心表关系图；
+9. Forensics 核心表关系图；
 10. 故障传播与 `needs_human` 决策图。
 
 每张图后必须有文字说明。即使渲染器不支持 Mermaid，读者仍可理解。
 
 ## 12. 前端与用户交互设计
 
-教材明确回答“是否包含前端页面”：当前 FastAPI 在 `/` 返回 `experimentops.html`，并挂载 `/static` 的 CSS/JS。前端不是独立 SPA构建，而是仓库内原生 HTML/CSS/JavaScript 控制台。
+教材明确回答“是否包含前端页面”：当前 FastAPI 在 `/` 返回 `forensics.html`，并挂载 `/static` 的 CSS/JS。前端不是独立 SPA构建，而是仓库内原生 HTML/CSS/JavaScript 控制台。
 
 讲解覆盖：
 
@@ -355,7 +355,7 @@ Android 支付回归贯穿全书：
 - 审批表单和恢复结果；
 - Demo reset 的模式与角色限制。
 
-必须以 `experimentops.js` 的实际调用为事实源，不能把文档中的 curl 示例误写成前端实现。
+必须以 `forensics.js` 的实际调用为事实源，不能把文档中的 curl 示例误写成前端实现。
 
 ## 13. 可靠性、安全与失败语义
 
@@ -406,7 +406,7 @@ Android 支付回归贯穿全书：
 ### 14.3 验证命令
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest tests/test_documentation.py tests/test_single_vm_deployment.py -q
 Set-Location ..
 git diff --check
@@ -448,5 +448,5 @@ git diff --check
 ## 17. 建议提交
 
 ```text
-docs: add complete experimentops learning guide
+docs: add complete forensics learning guide
 ```

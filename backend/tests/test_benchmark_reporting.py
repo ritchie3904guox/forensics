@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 
-from benchmarks.experimentops.artifacts import ArtifactStore
-from benchmarks.experimentops.reporting.markdown import render_markdown_report
-from benchmarks.experimentops.schemas import (
+from benchmarks.forensics.artifacts import ArtifactStore
+from benchmarks.forensics.reporting.markdown import render_markdown_report
+from benchmarks.forensics.schemas import (
     CaseResult,
     MetricComparison,
     MetricDirection,

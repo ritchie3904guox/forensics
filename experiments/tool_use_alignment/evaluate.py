@@ -14,7 +14,7 @@ from experiments.tool_use_alignment.data import validate_generated_datasets
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Validate adaptive ExperimentOps alignment data without loading or training a model."
+        description="Validate adaptive Forensics alignment data without loading or training a model."
     )
     parser.add_argument(
         "--data-dir",

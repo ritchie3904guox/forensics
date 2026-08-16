@@ -22,7 +22,7 @@ class EventRecord(Protocol):
 class RedisInvestigationEventStream:
     """Redis Streams transport with deterministic IDs from the durable database log."""
 
-    def __init__(self, client: Any, *, prefix: str = "experimentops"):
+    def __init__(self, client: Any, *, prefix: str = "forensics"):
         self.client = client
         self.prefix = prefix
 

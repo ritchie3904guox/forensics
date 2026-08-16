@@ -218,7 +218,7 @@ async def test_readyz_returns_503_with_trace_when_required_dependency_is_down(tm
     assert readiness.status_code == 503
     assert readiness.json() == {
         "status": "not_ready",
-        "service": "experiment-ops-agent",
+        "service": "forensics",
         "checks": {"database": "ready", "queue": "unavailable"},
         "trace_id": "trace_ready_down",
     }

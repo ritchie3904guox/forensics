@@ -1,8 +1,8 @@
-# ExperimentOps Agent
+# Forensics
 
 English | [简体中文](README.zh-CN.md)
 
-ExperimentOps Agent is an auditable, LLM-first investigation service for online-experiment incidents. A planner chooses the next read-only observation from a governed tool registry, the system records evidence and hypotheses, and a separate finalizer either proposes a guarded action or returns `needs_human`. The production path requires an available model and a validated offline Runbook index; model or evidence failures never silently switch to a heuristic diagnosis.
+Forensics is an auditable, LLM-first investigation service for online-experiment incidents. A planner chooses the next read-only observation from a governed tool registry, the system records evidence and hypotheses, and a separate finalizer either proposes a guarded action or returns `needs_human`. The production path requires an available model and a validated offline Runbook index; model or evidence failures never silently switch to a heuristic diagnosis. FastAPI exposes the API, Prometheus metrics, and a built-in role-aware investigation console.
 
 ## What it solves
 
@@ -19,26 +19,27 @@ Synthetic scenarios cover normal fluctuation, sample-ratio mismatch, Android pay
 
 ```text
 alert -> durable outbox -> Celery worker -> preflight/context
-      -> LLM planner -> one registered read-only tool -> evidence ledger
+      -> LLM planner -> one registered read-only tool -> durable checkpoint
+      -> evidence ledger
       -> hypothesis update -> repeat within budget
-      -> independent LLM finalizer + evidence gate
+      -> independent LLM finalizer -> durable checkpoint -> evidence gate
       -> needs_human | completed | awaiting_approval
       -> explicit approval -> action executor -> recovery verification
       -> feedback -> reviewed incident memory
 ```
 
-The loop is adaptive rather than a fixed sequence. It stops on sufficient evidence, exhausted budget, an invalid model response, dependency failure, or a safety boundary. `model_decisions`, tool calls, evidence, hypotheses, budget changes, approvals, and recovery checks are persisted for audit and streamed over SSE.
+The loop is adaptive rather than a fixed sequence. It stops on sufficient evidence, exhausted budget, an invalid model response, dependency failure, or a safety boundary. `model_decisions`, tool calls, evidence, hypotheses, budget changes, approvals, and recovery checks are persisted for audit and streamed over SSE. LLM runs checkpoint `planner_decided`, `tool_completed`, and `finalizer_decided` stages; a retried worker resumes completed work without replaying tool calls or charging the same budget twice.
 
 ## Key design boundaries
 
 - **LLM-first production policy:** `AGENT_POLICY=llm` and `LLM_REQUIRED=true`. Transport exhaustion, invalid JSON, schema violations, unavailable Runbooks, and ungrounded final answers lead to readiness failure or `needs_human`.
-- **Offline Runbook publication:** versioned Markdown is embedded with BGE-M3, combined with BM25 sparse vectors, written to a shadow Qdrant collection, validated, then atomically published through the `experimentops_runbooks` alias.
+- **Offline Runbook publication:** versioned Markdown is embedded with BGE-M3, combined with BM25 sparse vectors, written to a shadow Qdrant collection, validated, then atomically published through the `forensics_runbooks` alias.
 - **Minimal tool registry:** runtime actions are limited to eight governed read-only tools. Approval, pause, rollback, finalization, and escalation are workflow transitions, not selectable tools.
 - **Truth isolation:** synthetic hidden root causes are not included in prompts, tool output, evidence, memory, or model input.
-- **Durable workflow:** MySQL stores domain state and an outbox; Redis/Celery processes investigations; SSE replays persisted events using `Last-Event-ID`.
+- **Durable workflow:** MySQL stores domain state, the outbox, and versioned investigation checkpoints; Redis/Celery processes investigations with late acknowledgement and worker-loss retry; SSE replays persisted events using `Last-Event-ID`.
 - **Conservative alternatives:** IQL is an experimental tool-selection policy only. It uses the same state and action mask and ends in safe human handoff; it does not infer a production root cause or execute an action.
 
-The normative boundaries are documented in [the LLM-first ADR](docs/architecture-decisions/2026-08-08-llm-first-agent-boundaries.md) and [the design specification](docs/superpowers/specs/2026-08-08-experimentops-llm-first-agent-design.md).
+The normative boundaries are documented in [the LLM-first ADR](docs/architecture-decisions/2026-08-08-llm-first-agent-boundaries.md) and [the design specification](docs/superpowers/specs/2026-08-08-forensics-llm-first-agent-design.md).
 
 ## Technology stack
 
@@ -47,7 +48,7 @@ The normative boundaries are documented in [the LLM-first ADR](docs/architecture
 - Celery and Redis
 - Qdrant, BGE-M3 dense embeddings, BM25 sparse retrieval
 - OpenAI-compatible model transport; DeepSeek is the configured provider
-- MinIO for raw/artifact storage boundaries
+- MinIO is provisioned by the deployment stack for object-storage integration; the default Forensics API does not expose asset-upload routes
 - Nginx for the single-VM edge and SSE proxying
 - PyTorch for optional offline IQL and PEFT-based alignment experiments
 - Prometheus metrics and structured JSON logs
@@ -57,20 +58,24 @@ The normative boundaries are documented in [the LLM-first ADR](docs/architecture
 This path runs the LLM-first service. It needs Docker Compose, outbound access to the configured model endpoint, and a real API key.
 
 ```bash
-git clone <repository-url> research-copilot
-cd research-copilot
+git clone <repository-url> forensics
+cd forensics
 cp .env.example .env
 ```
 
 Edit `.env` and set at least:
 
 ```dotenv
+DEMO_MODE=true
+SYNTHETIC_SEED_ON_START=true
 AGENT_POLICY=llm
 LLM_REQUIRED=true
+LLM_PROVIDER=deepseek
+LLM_MODEL=deepseek-chat
 LLM_API_KEY=replace-with-a-real-key
 JWT_SECRET=replace-with-at-least-32-random-characters
 RUNBOOK_REQUIRED=true
-RUNBOOK_ALIAS=experimentops_runbooks
+RUNBOOK_ALIAS=forensics_runbooks
 ```
 
 Start dependencies, migrate, and publish the Runbook alias before starting the runtime:
@@ -81,13 +86,15 @@ docker compose up -d mysql redis minio minio-init qdrant
 docker compose run --rm migrate
 docker compose run --rm --no-deps runtime-api python -m app.commands.index_runbooks \
   --qdrant-url http://qdrant:6333 \
-  --alias experimentops_runbooks
-curl -fsS http://127.0.0.1:6333/aliases/experimentops_runbooks
-docker compose up -d runtime-api worker
+  --alias forensics_runbooks
+curl -fsS http://127.0.0.1:6333/collections/forensics_runbooks
+docker compose up -d runtime-api
 curl -fsS http://127.0.0.1:8001/readyz
 ```
 
 Open `http://127.0.0.1:8001`. The first index build downloads the configured embedding model and can take several minutes. A healthy process may answer `/healthz` while `/readyz` still returns 503; readiness is the deployment gate.
+
+The supplied `.env.example` selects isolated demo mode: it seeds synthetic users and data, dispatches the outbox inline, and uses the deterministic in-process memory index. To exercise the production-shaped asynchronous path, set `DEMO_MODE=false`, keep MySQL/Redis/Qdrant available, and start both services with `docker compose up -d runtime-api worker`. `SYNTHETIC_SEED_ON_START` is independent of demo mode and should be disabled outside test environments.
 
 Demo seed accounts, when `SYNTHETIC_SEED_ON_START=true`, are:
 
@@ -130,6 +137,8 @@ For unit tests, model, Qdrant, queue, and store boundaries are injected or faked
 5. If the result is `awaiting_approval`, an approver reviews the evidence and proposed action separately.
 6. After approval, verify `action_executed` and `recovery_verified`, then submit confirmed feedback.
 
+If a Celery worker is lost during an LLM investigation, the retried outbox task loads the latest durable checkpoint. Completed tool observations, model decisions, and budget consumption are reused rather than recomputed.
+
 The detailed API sequence is in [the user manual](docs/user-manual.md). Full Linux server instructions are in [server deployment](docs/server-deployment.md), and the isolated Windows-host/Linux-VM runbook is in [single-VM deployment](docs/single-vm-deployment.md).
 
 ## Policy and learning modes
@@ -153,17 +162,34 @@ The first two commands generate and validate schema-aligned SFT/DPO records with
 
 See [the technical learning reference](docs/project-technical-reference.md) for dataset fields, rejection reasons, state encoding, masks, and checkpoint compatibility.
 
+## Reproducible benchmarks
+
+The benchmark package contains 13 registered tracks covering tool authorization, evidence finalization, orchestration, safety, context compression, Runbook RAG, lifecycle memory, model transport, recovery verification, alignment, IQL, runtime idempotency/SSE replay, and durable checkpoint recovery. The default suite uses production components with deterministic synthetic inputs or fake transports; live LLM, Qdrant/BGE-M3, and trained-model runs are separate commands and must not be mixed with deterministic scores.
+
+From the repository root, after installing the backend, run a quick deterministic suite with:
+
+```bash
+python -m benchmarks.forensics.cli generate --profile quick --run-id local-quick
+python -m benchmarks.forensics.cli run --profile quick --all --run-id local-quick
+python -m benchmarks.forensics.cli report --run-id local-quick
+```
+
+Generated cases and reports are written below the Git-ignored `artifacts/benchmarks/` directory. See the [benchmark reproduction guide](docs/benchmarks/README.md) and the versioned reports in `docs/benchmarks/` for execution modes, limitations, and live-run commands.
+
 ## API surface
 
 - `GET /healthz` — process liveness
 - `GET /readyz` — database, queue, model, and Runbook dependency readiness
+- `GET /metrics` — Prometheus exposition
 - `POST /api/v1/auth/login`
+- `GET /api/v1/auth/me`
 - `GET /api/v1/experiments`, `/api/v1/alerts`, `/api/v1/evaluations`
 - `POST /api/v1/alerts/{alert_id}/investigations`
 - `GET /api/v1/investigations/{id}`
 - `GET /api/v1/investigations/{id}/events`
 - `POST /api/v1/approvals/{approval_id}/decision`
 - `POST /api/v1/investigations/{id}/feedback`
+- `POST /api/v1/demo/reset` — approver-only and available only in demo mode
 
 ## Repository layout
 
@@ -172,19 +198,20 @@ backend/app/                 runtime, schemas, services, tools, policies
 backend/runbooks/v1/         versioned Runbook source
 backend/alembic/             database migrations
 backend/tests/               unit, contract, integration, deployment tests
+benchmarks/forensics/        deterministic and live benchmark runners
+experiments/                 offline IQL and SFT/DPO research workflows
 deploy/single-vm/            hardened Compose, Nginx, checks, backup scripts
-experiments/agentic_rl/      offline IQL environment/training/evaluation only
 docs/                        architecture, learning, operations, decisions
 specs/workflows/             workflow contracts
+artifacts/                   generated reports, models, and checkpoints (Git-ignored)
 ```
 
 ## Tests
 
 ```bash
-cd backend
-python -m pytest -q
-python -m compileall app
-cd ..
+python -m pytest -q backend/tests
+python -m compileall backend/app benchmarks/forensics
+docker compose config --quiet
 git diff --check
 ```
 
@@ -194,8 +221,9 @@ Real Qdrant and real model acceptance are opt-in because they require external s
 
 - The repository contains synthetic experiment incidents, not production telemetry connectors.
 - The approved action executor is a controlled demonstration boundary; integrate organization-specific change systems before production use.
+- MinIO is deployed as an object-storage boundary, but the default `app.main` entrypoint has no asset-upload API.
 - Runbook indexing and model calls require network/model capacity not bundled in the repository.
-- IQL, SFT, and DPO code demonstrates governed offline workflows; this README publishes no new benchmark or superiority claim.
+- Deterministic, live-model, live-service, trained-policy, and trained-model benchmark results have different meanings; versioned reports are snapshots, not a production-accuracy guarantee.
 - Multi-node high availability, enterprise identity, secret-manager integration, and disaster recovery remain deployment work.
 
 ## Documentation
@@ -208,3 +236,4 @@ Real Qdrant and real model acceptance are opt-in because they require external s
 - [Development history](docs/development-history.md)
 - [Server deployment](docs/server-deployment.md)
 - [Single-VM deployment](docs/single-vm-deployment.md)
+- [Benchmark reproduction guide](docs/benchmarks/README.md)

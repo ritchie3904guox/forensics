@@ -27,7 +27,7 @@ def anyio_backend() -> str:
 
 def make_app(tmp_path: Path):
     return create_experiment_app(
-        database_url=f"sqlite:///{(tmp_path / 'experiment_ops.db').as_posix()}",
+        database_url=f"sqlite:///{(tmp_path / 'forensics.db').as_posix()}",
         jwt_secret="test-secret-with-at-least-thirty-two-bytes",
         demo_mode=True,
         agent_policy="heuristic",
@@ -36,7 +36,7 @@ def make_app(tmp_path: Path):
 
 def make_iql_fallback_app(tmp_path: Path):
     return create_experiment_app(
-        database_url=f"sqlite:///{(tmp_path / 'experiment_ops_iql.db').as_posix()}",
+        database_url=f"sqlite:///{(tmp_path / 'forensics_iql.db').as_posix()}",
         jwt_secret="test-secret-with-at-least-thirty-two-bytes",
         demo_mode=True,
         agent_policy="iql",

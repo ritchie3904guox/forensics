@@ -1,4 +1,4 @@
-from benchmarks.experimentops.tracks.memory import run_memory_track
+from benchmarks.forensics.tracks.memory import run_memory_track
 
 
 def test_memory_track_uses_lifecycle_index_and_filters_contamination() -> None:

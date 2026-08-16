@@ -1,4 +1,4 @@
-# ExperimentOps Agent 开发与版本记录
+# Forensics 开发与版本记录
 
 本文记录架构演进和可追溯提交，不把旧 benchmark 当作当前效果声明。当前分支的规范基线日期为 2026-08-08。
 
@@ -15,9 +15,9 @@
 
 规范文件：
 
-- `docs/superpowers/specs/2026-08-08-experimentops-llm-first-agent-design.md`
+- `docs/superpowers/specs/2026-08-08-forensics-llm-first-agent-design.md`
 - `docs/architecture-decisions/2026-08-08-llm-first-agent-boundaries.md`
-- `docs/superpowers/plans/2026-08-08-experimentops-agent-framework-refactor.md`
+- `docs/superpowers/plans/2026-08-08-forensics-framework-refactor.md`
 
 ## 2. 2026-08-08 LLM-first 重构提交
 
@@ -79,7 +79,7 @@ Step 14 以 `1177268` 为源基线完成框架功能验收。默认全量回归�
 
 ## 6. 部署演进
 
-单 VM 方案保留以下安全边界：只发布 Nginx；MySQL、Redis、MinIO 和 Qdrant 不映射到宿主网络；Worker 不加入 edge 网络；密钥放在 `/etc/experimentops/single-vm.env`；模型目录和数据 volume 独立于版本发布目录。
+单 VM 方案保留以下安全边界：只发布 Nginx；MySQL、Redis、MinIO 和 Qdrant 不映射到宿主网络；Worker 不加入 edge 网络；密钥放在 `/etc/forensics/single-vm.env`；模型目录和数据 volume 独立于版本发布目录。
 
 2026-08-08 起，部署顺序明确为：
 

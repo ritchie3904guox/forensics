@@ -1,6 +1,6 @@
-# ExperimentOps Agent 完整项目学习指南
+# Forensics 完整项目学习指南
 
-本文以当前由 `app.main` 装配的 ExperimentOps 生产框架为主线，从业务入口逐步深入到源码、结构化数据、故障语义与安全扩展。仓库内未接入当前入口的早期 Research Copilot 模块统一放在第 18 章说明。
+本文以当前由 `app.main` 装配的 Forensics 生产框架为主线，从业务入口逐步深入到源码、结构化数据、故障语义与安全扩展。仓库内未接入当前入口的早期 Forensics 模块统一放在第 18 章说明。
 
 这不是若干文件的摘要集合，而是一条可以实际跟读的学习路径：先回答“系统为什么存在”，再沿一次真实调查走完入口和出口，之后拆解 Agent、知识、记忆、持久化、异步任务、审批与离线学习。文中所有运行时结论以当前代码、测试和规范性设计为依据，不发布新的 benchmark 数字。
 
@@ -34,7 +34,7 @@ backend/app/experiment_main.py
 1. 当前运行时代码与 Pydantic/SQLAlchemy 声明；
 2. 当前测试表达的可执行契约；
 3. Compose、Alembic migration 和版本化 Runbook 源；
-4. [LLM-first 边界 ADR](architecture-decisions/2026-08-08-llm-first-agent-boundaries.md)与[目标设计](superpowers/specs/2026-08-08-experimentops-llm-first-agent-design.md)；
+4. [LLM-first 边界 ADR](architecture-decisions/2026-08-08-llm-first-agent-boundaries.md)与[目标设计](superpowers/specs/2026-08-08-forensics-llm-first-agent-design.md)；
 5. README 与专项说明。
 
 本指南不把测试 fake 当成生产依赖替代品，也不把合成场景当成真实业务接入。
@@ -59,22 +59,32 @@ backend/app/experiment_main.py
 
 在线 A/B 实验发出指标告警后，真正困难的不是“把跌幅复述一遍”，而是回答一组相互关联的问题：
 
-- 分流是否正常，还是发生了样本比例失衡（SRM）？
+- 分流是否正常，还是发生了样本比例失衡（SRM，实际进入各组的样本量，与实验设计的分流比例相比，偏差大到很难用随机波动解释）？
 - 指标变化是否超出随机波动？
 - 异常集中在哪个平台、渠道或漏斗阶段？
-- 同一时间是否有发布、日志、Trace、遥测或库存信号？
-- 当前证据支持哪些假设，又反驳哪些假设？
+- 同一时间是否有发布、日志、Trace、遥测或库存信号（与实验指标一起用于诊断的上下文证据）？
+- 当前证据支持哪些假设（对异常原因的、可验证的解释，当前证据支持或反驳假设就是把这些解释逐一与数据比对），又反驳哪些假设？
 - 是否需要暂停/回滚；若需要，谁有权批准，执行后是否恢复？
 
-人工调查常在监控、SQL、日志、Trace、发布系统和 Runbook 之间切换，信息容易丢失，结论也难复核。ExperimentOps 把它建模成**有预算的自适应取证工作流**：模型决定下一次只读观察，系统执行并记录事实；最终综合必须引用证据，产生影响的动作必须经独立审批。
+人工调查常在监控、SQL、日志、Trace、发布系统和 Runbook 之间切换，信息容易丢失，结论也难复核。Forensics 把它建模成有预算的自适应取证工作流：模型决定下一次只读观察，系统执行并记录事实；最终综合必须引用证据，产生影响的动作必须经独立审批。
+
+- 监控、日志、Trace、发布系统：事故发生时的==事实证据来源==（业务系统/实验系统的观测数据，用来解释实验指标异常）。
+- SQL：从数仓/数据库取==指标或明细==的查询方式，不是证据源本身。
+- Runbook：==排查步骤与处置规范==，属于指导性知识，不是事实证据。
 
 ### 2.2 为什么称为 Agent
 
 项目具备 Agent 的关键特征：
-
 - 有持续演化的 `AgentState`，不是一次问答；
 - Planner 根据当前证据缺口动态选择下一工具；
-- 工具调用会改变证据、假设、预算和可用动作；
+- 工具调用会改变证据、假设、预算（预算是==调查成本额度，默认总额为 12==，每次工具调用扣 0.5～1.0，余额不足不能调用；另外==最多 10 步==，工具也有超时、权限、前置条件和重复调用限制）和可用动作；
+
+当前成本大致是：
+- 0.5：实验概览、SRM、发布、Runbook
+- 0.75：业务事件
+- 1.0：漏斗指标、分层指标、用户反馈
+预算是控制调查步数和成本的机制，不代表真实金额。
+
 - Finalizer 在终结前做独立综合；
 - 系统可以因证据不足、冲突或故障选择 `needs_human`；
 - 全链路状态可持久化、恢复和审计。
@@ -83,11 +93,11 @@ Agent 的“自主”只限于只读调查。它不拥有生产变更权限。
 
 ### 2.3 与三类常见方案的区别
 
-| 方案 | 擅长 | 主要缺口 | ExperimentOps 的补充 |
-|---|---|---|---|
-| 聊天机器人 | 自然语言解释 | 缺少持久状态、工具约束和审批 | 结构化 Planner/Finalizer、账本与状态机 |
-| 固定工作流 | 可预测、易测试 | 无论证据如何都走相同步骤 | 按 AgentState、预算和假设动态选择观察 |
-| 纯 RAG | 找到文档和历史知识 | 文档不是本次事故事实 | RAG 只提供 Runbook/记忆先验，结论仍依赖当前工具证据 |
+| 方案    | 擅长        | 主要缺口           | Forensics 的补充                                                                                         |
+| ----- | --------- | -------------- | --------------------------------------------------------------------------------------------------------- |
+| 聊天机器人 | 自然语言解释    | 缺少持久状态、工具约束和审批 | 结构化 Planner/Finalizer、账本与状态机                                                                              |
+| 固定工作流 | 可预测、易测试   | 无论证据如何都走相同步骤   | 按 AgentState、预算和假设动态选择观察                                                                                  |
+| 纯 RAG | 找到文档和历史知识 | 文档不是本次事故事实     | RAG 只提供 ==Runbook/记忆先验==（在尚未充分读取本次事故数据前，给 Agent 的==参考知识==；Runbook 通过 RAG 读取，此处的记忆是跨事故复用的长期记忆），结论仍依赖当前工具证据 |
 
 ### 2.4 LLM-first 的准确含义
 
@@ -99,42 +109,75 @@ LLM_REQUIRED=true
 RUNBOOK_REQUIRED=true
 ```
 
-“LLM-first”不是“相信模型自由文本”，而是模型承担规划与综合，所有输出都经过 JSON、Pydantic、工具授权和证据门校验。模型传输失败或结构化响应无法修复时，系统进入 readiness 失败或 `needs_human`，不会悄悄用 heuristic 伪造一个看似完整的根因。
+“LLM-first”不是“相信模型自由文本”，而是模型承担规划与综合，所有输出都经过 JSON、Pydantic、工具授权和证据门校验。模型传输失败或结构化响应无法修复时，系统进入 readiness 失败（服务虽已启动，但不具备安全处理调查请求的依赖条件，返回 HTTP 503，部署平台不应把流量交给它）或 `needs_human`，不会悄悄用 heuristic 伪造一个看似完整的根因。
+
+判断 readiness 失败检查：
+- 数据库是否可连接；
+- 任务队列 Redis 是否可用（生产环境要求）；
+- LLM 配置/供应商是否可解析（LLM 策略要求）；
+- Runbook 索引是否可用（配置为必需时，Runbook 索引是一套可检索的 Runbook 知识库）。
+
+- **readiness 失败**：==调查开始前就发现关键依赖不具备==，服务不应接单。
+- **needs_human**：调查已开始，但模型调用、结构化输出、证据门禁或证据充分性在运行中无法可靠完成，需要人工接手。
 
 ### 2.5 产品责任边界
 
 当前项目提供的是合成实验事故指挥台和生产形态架构样板：
 
-- 真实遥测 Gateway 尚未接入；
-- 动作执行器作用于合成实验网关；
+- 真实遥测 Gateway（连接真实业务数据系统的“适配器”。例如从监控平台读错误率、从日志平台查报错、从 Trace 平台查调用链、从数仓查实验指标；当前项目没有这类连接器；它读的是本地合成数据） 尚未接入；
+- 动作执行器（在审批通过后，负责执行“==暂停实验==”或“==回滚发布==”的组件；当前的执行器只调用模拟环境，并明确标记为不影响线上，未来才可替换为调用真实实验平台或发布系统的执行器）作用于合成实验网关（当前项目的“假业务系统”；它==保存预设的实验指标==、发布、库存、遥测等模拟场景；调查工具从它读数据，模拟执行器也只==改变它的本地状态==和后续模拟指标）；
 - 企业身份、Secret Manager、高可用和灾备仍需组织级实现；
-- SFT、DPO、IQL 是离线研究路径，不扩大线上权限。
+- SFT、DPO、IQL 是离线研究（==不会在真实调查过程中边运行边学习或试错==：好处是不会因用户反馈或单次事故直接改变线上模型行为，不会为了探索更优策略而在生产事故中乱选工具、漏查关键证据；坏处是模型不能立刻适应新的异常类型、业务规则或数据分布变化，训练主要基于合成场景，效果未必能泛化到真实事故）路径，不扩大线上权限。
+
+- **SFT（监督微调）**  
+    用“标准示例”训练模型学会按规定输出 Planner/Finalizer 的 JSON，例如==怎样选择合法工具==、==怎样引用证据==。当前项目只提供离线训练数据与可选训练脚本。
+    
+- **DPO（偏好优化）**  
+    给模型看“==合规答案==”和“不合规答案”的成对样本，让它更偏好前者。例如偏好“==引用本次证据后建议审批==”，而不是“直接回滚”或“调用未授权工具”。同样只在离线研究中使用。
+    
+- **IQL（离线强化学习）**  
+    用历史模拟调查轨迹训练策略，学习“==当前状态下下一步更值得调用哪个只读工具==”。当前它只负责工具选择，不能判断生产根因、不能执行动作，最终会安全交给人工。
 
 ## 3. 生产价值与应用场景
 
 ### 3.1 生产价值
 
-| 价值 | 机制 | 可观察结果 |
-|---|---|---|
-| 缩短调查准备时间 | Planner 在受控目录中选择下一观测 | 调查步骤和剩余预算实时可见 |
-| 提升结论可复核性 | 每个假设和结论引用 evidence ID | 证据、模型判断、记忆和 Runbook 分栏展示 |
-| 降低误处置风险 | 模型只建议，Approver 独立决定 | 审批版本、决定、执行和恢复分别留痕 |
-| 支持中断恢复 | MySQL + Outbox + 持久事件 | Worker/客户端重连后继续读取状态 |
-| 形成组织记忆 | 反馈、恢复、证据多样性驱动生命周期 | 只有治理后的记忆才成为强先验 |
-| 让故障可解释 | 模型 Trace、错误类型和 `needs_human_reason` | 运维能区分模型、队列、索引或证据问题 |
+| 价值       | 机制                                | 可观察结果                                                                                                   |
+| -------- | --------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| 缩短调查准备时间 | Planner 在受控目录中选择下一观测              | 调查步骤和剩余预算（剩余预算主要指剩余的调查额度：==每调用一个工具会扣除预设成本==，余额不足就不能继续调用；此外还有独立的==最大步数限制==：当前最多 10 步；两者共同限制调查不会无限进行）实时可见 |
+| 提升结论可复核性 | 每个假设和结论引用 evidence ID             | 证据、模型判断、记忆和 Runbook 分栏展示                                                                                |
+| 降低误处置风险  | 模型只建议，Approver 独立决定               | 审批版本、决定、执行和恢复分别留痕                                                                                       |
+| 支持中断恢复   | MySQL + Outbox + 持久事件             | Worker/客户端重连后继续读取状态（重新消费或重投尚未完成的 Outbox 任务；业务状态以 MySQL 为准）                                              |
+| 形成组织记忆   | 反馈、恢复、证据多样性驱动生命周期                 | 只有治理后的记忆才成为强先验                                                                                          |
+| 让故障可解释   | 模型 Trace、错误类型和 needs_human_reason | 运维能区分模型、队列、索引或证据问题                                                                                      |
+
+Celery 是 Python 的==分布式异步任务队列==：API 把==耗时任务==投递到消息队列，独立的 Worker 在==后台执行==，因此 HTTP 请求不必一直等待。
+```
+API 创建调查/告警
+  → MySQL Outbox（持久化待处理事件）
+  → Redis（Celery broker）
+  → Celery Worker
+  → 执行调查、调用 LLM / Qdrant、写回 MySQL、发布实时事件
+```
 
 ### 3.2 六类合成应用场景
 
-`backend/app/simulator.py::generate_scenario` 用固定 seed 生成六种场景：
+合成应用场景的作用主要是：
+- 提供==可重复的测试数据==：固定 seed，便于每次运行得到相同异常；
+- 覆盖==不同诊断路径==：统计波动、分流异常、版本回归、渠道结构、遥测失真、库存问题；
+- 提供隐藏“==标准答案==”：用于离线评测 Agent 的根因判断和建议是否合理；
+- 安全演示审批流和恢复验证：不会改变真实系统。
 
-| 场景代码 | 主要现象 | 关键证据方向 | 合成建议动作 |
-|---|---|---|---|
-| `normal_fluctuation` | 轻微指标波动 | 统计显著性和区间 | `continue_observation` |
-| `sample_ratio_mismatch` | control/treatment 暴露严重偏斜 | SRM 检验、分流信号 | `repair_allocation` |
-| `android_payment_regression` | treatment 支付率明显下降 | Android 分群、漏斗、发布、日志/Trace | `rollback_release` |
-| `channel_mix_shift` | 联盟渠道占比异常 | 渠道切片和结构变化 | `rebalance_channel` |
-| `telemetry_loss` | 成功事件上报率下降 | 遥测信号和业务对照 | `repair_telemetry` |
-| `inventory_depletion` | 订单阶段出现库存不足 | 库存信号、反馈和漏斗 | `pause_variant` |
+`backend/app/simulator.py::generate_scenario` 用固定 seed 生成六种场景，模拟 A/B 实验或结算漏斗出现异常时，系统能看到的==指标、分群、运行信号、用户反馈和 Runbook==；用于验证 ==Agent 是否能根据证据诊断原因并给出合适处==置：
+
+| 场景代码                         | 主要现象                     | 关键证据方向                    | ==合成建议动作==（生成器为某个场景预先设定的==期望处置标签/真值==） |
+| ---------------------------- | ------------------------ | ------------------------- | -------------------------------------- |
+| `normal_fluctuation`         | 轻微指标波动                   | 统计显著性和区间                  | `continue_observation`                 |
+| `sample_ratio_mismatch`      | control/treatment 暴露严重偏斜 | SRM 检验、分流信号               | `repair_allocation`                    |
+| `android_payment_regression` | treatment 支付率明显下降        | Android 分群、漏斗、发布、日志/Trace | `rollback_release`                     |
+| `channel_mix_shift`          | 联盟渠道占比异常                 | 渠道切片和结构变化                 | `rebalance_channel`                    |
+| `telemetry_loss`             | 成功事件上报率下降                | 遥测信号和业务对照                 | `repair_telemetry`                     |
+| `inventory_depletion`        | 订单阶段出现库存不足               | 库存信号、反馈和漏斗                | `pause_variant`                        |
 
 表中的 `hidden_root_cause` 与 `recommended_action` 属于生成器真值；`SyntheticScenario.public_payload()` 会删除它们以及 seed/split。运行时 Agent 只能通过公开观察推断，不能读取答案。
 
@@ -142,8 +185,8 @@ RUNBOOK_REQUIRED=true
 
 - 已有实验、指标、日志、Trace、发布元数据等可查询接口；
 - 希望把调查步骤、证据和决策留痕；
-- 对高风险动作有明确审批制度；
-- 可以接受证据不足时转人工，而不是强制自动结论；
+- 对==高风险动作==有明确==审批==制度；
+- 可以接受==证据不足==时转==人工==，而不是强制自动结论；
 - 希望用合成/回放数据先验证 Agent 安全边界。
 
 ### 3.4 不适用场景
@@ -164,51 +207,256 @@ RUNBOOK_REQUIRED=true
 
 ### 4.1 Python 与类型系统
 
-Python 承载 API、工作流、模型适配、检索和离线训练。类型注解、`Protocol`、冻结 dataclass 和 Pydantic 模型用于划清边界：例如 `ModelBackend` 隔离模型传输，`OutboxJobQueue` 隔离入队，`MemoryIndexBackend` 隔离记忆索引。它们让测试可以注入受控实现，但生产装配仍选择真实依赖。若改用其他语言，最大成本不是语法，而是重新实现全部 Schema、状态转换和测试契约。
+Python 承载 API、工作流、模型适配、检索和离线训练。类型注解（说明变量、参数、返回值“应该是什么类型”，帮助 IDE 补全、静态检查和阅读代码）、`Protocol`（定义“需要具备哪些方法”的接口契约，采用==结构化类型检查==）、冻结 dataclass（定义轻量的“值对象”，创建后字段不能再重新赋值，==构造后应保持不变==） 和 Pydantic 模型用于划清边界：例如 `ModelBackend` 隔离模型传输，`OutboxJobQueue` 隔离入队，`MemoryIndexBackend` 隔离记忆索引。它们让测试可以注入受控实现，但生产装配仍选择真实依赖。若改用其他语言，最大成本不是语法，而是重新实现全部 Schema、状态转换和测试契约。
 
 ### 4.2 FastAPI
 
 FastAPI 在 `experiment_main.py::create_experiment_app` 中创建 HTTP 应用，负责路由、依赖注入、Bearer 鉴权、角色约束、异常响应、静态页面、SSE、health/readiness 和 metrics。Uvicorn 通过 `app.main:app` 启动。FastAPI 不负责长时间调查；非 Demo 请求只提交持久任务。API 不可用时，前端和外部客户端都无法操作，但数据库/Worker 可能仍在运行。
 
+FastAPI 在当前项目里相当于系统的“服务窗口”和“总接线员”。
+
+前端页面、命令行、其他系统想操作研究 Copilot 时，==不会直接碰数据库、Redis 或 Worker==，而是==先通过 FastAPI 提供的 HTTP 接口==。
+
+```
+前端 / 外部客户端
+       ↓ HTTP 请求
+FastAPI（验身份、分发请求、返回结果）
+       ↓
+MySQL / Redis-Celery / Worker / Qdrant / LLM
+```
+
+它具体负责：
+- **提供接口和页面**：例如==创建调查、查看调查结果、提交审批、==获取事件流，以及提供静态前端页面。
+- **==身份与权限检查==**：解析 Bearer Token，识别用户角色。分析员能发起调查，某些高风险动作需要审批者权限。
+- **快速受理请求**：发起调查时，FastAPI 创建数据库记录和待处理事件，然后马上返回“已受理”；不在 HTTP 请求里等待 LLM 推理完成。
+- **把长任务交给后台**：非 Demo 模式由 Redis/Celery Worker 后台执行调查；FastAPI 负责查询其进度或结果。
+- **实时推送进度**：通过 SSE 将调查过程中的事件持续推给前端。
+- **健康检查与监控**：`/healthz` 表示 API 进程是否活着；`/readyz` 表示数据库、Redis、模型、知识库等依赖是否可用；metrics 用于监控。
+
+Uvicorn 是==启动并运行这个 HTTP 服务的服务器==，入口是 `app.main:app`。
+
+可以用餐厅类比：
+```
+FastAPI = 前台接待和点单台
+Celery Worker = 后厨
+Redis = 订单队列
+MySQL = 订单与操作记录
+```
+
+前台挂了，用户无法点单、查看进度或审批；但后厨 Worker 若仍在运行，已经进入队列的调查仍可能继续执行和写回数据库。
+
+这里称“后台任务”主要是==相对于 **前台 HTTP 请求** 而言==：它们可能耗时更长、耗时不可预测，或不应占住用户请求。Celery 只接收一个通用任务 `forensics.dispatch_outbox`，它再扫描并处理这些事件：
+
+| 后台业务        | 触发时机                  | Worker 实际做什么                                                              |
+| ----------- | --------------------- | ------------------------------------------------------------------------- |
+| 调查执行        | 创建 investigation 后    | 运行整段调查：预检、读取实验数据与历史记忆、检索 Runbook、调用 LLM/Agent、生成证据、结论、建议动作、checkpoint 和事件 |
+| 已批准动作的执行与验证 | ==审批人批准高风险建议后==       | 执行受控动作，再对比动作前后的指标，写入恢复验证结果                                                |
+| 记忆索引        | 调查结果或人工反馈==形成/更新记忆==后 | 将持久化的 incident memory 写入记忆检索索引；生产可对应 Qdrant                               |
+
+- **调查任务**：Worker 完成==整段调查==；若结论是 `rollback_release` 或 `pause_variant` 这类高风险动作，它会把调查状态写为 `awaiting_approval`，然后**本次调查任务正常结束**。
+    
+- **审批后的动作任务**：人工审批通过后，API 新增 `action.execution_requested` 事件，Celery 再执行动作与恢复验证。它可能由另一个空闲 Worker 执行，==**也可能恰好还是同一个 Worker 进程**==；系统不依赖于“必须换一个 Worker”。
+    
+- **==记忆索引==任务**：把已持久化的调查/反馈记忆同步到检索索引，供后续调查召回。
+
 ### 4.3 Pydantic v2
 
-Pydantic 同时验证环境配置、API Schema、Planner/Finalizer 结构和工具参数。它把“不合法输入”尽早转换为显式错误，而不是让任意 dict 深入系统。API验证失败由 FastAPI handler 返回 422 和 trace ID；模型结构失败会尝试受控 repair，仍失败则安全停止。替换 Pydantic 需要保留严格字段、长度、Literal、禁止额外字段和序列化语义。
+Pydantic 同时验证==环境配置==、API Schema、Planner/Finalizer ==结构和工具参数==。它把“不合法输入”尽早转换为显式错误，而不是让任意 dict 深入系统。API验证失败由 FastAPI handler 返回 422 和 trace ID；模型结构失败会尝试受控 repair，仍失败则安全停止。替换 Pydantic 需要保留严格字段、长度、Literal、禁止额外字段和序列化语义。
+
+“环境配置”是指**不写死在代码中、而是==在启动时由运行环境提供的参数==**。例如 `.env` 文件、Docker Compose 的 `environment:`、服务器环境变量：
+```
+DATABASE_URL       数据库地址
+REDIS_URL          Redis 地址
+LLM_API_KEY        模型密钥
+LLM_MODEL          模型名称
+DEMO_MODE          是否演示模式
+JWT_SECRET         登录令牌签名密钥
+QDRANT_URL         向量库地址
+```
+
+项目启动时从 `os.getenv(...)` 读取这些值，组成 `ForensicsSettings`。Pydantic 会==校验其中定义了约束的字段==；例如 `JWT_SECRET` 至少 32 个字符。
+
+Pydantic 的四种主要验证位置：
+
+```
+浏览器/客户端 → FastAPI 请求模型 → 验证输入是否合法
+LLM 输出文本    → Planner/Finalizer 模型 → 验证结构是否合法
+Agent 调工具    → 工具参数模型 → 验证参数是否合法（Agent 想调用“查询分群指标”工具，不能随意                   传一个 dict，而要按工具参数模型提供）
+服务返回数据    → Response 模型 → 验证/序列化输出
+```
+
+Pydantic 模型既是 Agent 调工具时的参数约束，也能生成对应的 JSON Schema：
+```
+Pydantic 参数模型
+  ├─ 生成 JSON Schema：告诉 LLM“工具参数必须长什么样”
+  └─ 运行时 model_validate()：确认 LLM 实际传来的参数确实合规
+```
 
 ### 4.4 SQLAlchemy 与 MySQL
 
-SQLAlchemy 2 声明 ExperimentOps 表并管理事务；MySQL 是非 Demo 环境的权威持久化，保存调查、证据、假设、模型决策、审批、事件、Outbox 和记忆元数据。API创建调查和 Outbox 事件处于同一事务，从而避免“业务记录存在但任务没发送”。数据库不可用会使 readiness 失败，也无法可靠创建或推进工作流。可替换数据库必须支持事务、唯一约束、并发更新和 migration。
+SQLAlchemy 2 声明 Forensics 表并管理事务；MySQL 是非 Demo 环境的权威持久化，保存==调查、证据、假设、模型决策、审批、事件、Outbox 和记忆元数据==。==API创建调查和 Outbox 事件==处于同一事务，从而==避免“业务记录存在但任务没发送”==。数据库不可用会使 readiness 失败（应用进程还活着，但不具备正常对外服务的条件），也无法可靠创建或推进工作流。可替换数据库必须支持事务、唯一约束、并发更新（系统正常运行时，多个请求/Worker 几乎同时修改同一条调查记录）和 migration（让数据库表结构跟着代码版本演进）。
+
+数据库迁移可以理解为：**给数据库做“结构升级说明书”**。
+代码像一套新的表单规则，数据库像已经存了很多数据的档案柜。代码升级后，如果表单需要新增一栏、改一栏或新建一张表，档案柜也必须同步调整；这个==调整过程==就是 migration（迁移）。
+
+**什么时候需要迁移？**
+
+需要迁移的典型改动：
+
+- 新增/删除一张表；
+- 新增/删除/重命名字段；
+- 修改字段类型、长度、默认值、是否允许为空；
+- 新增唯一约束、外键、索引；
+- 把已有数据转换成新的存储形式。
+
+例如：
+
+```
+给 investigations 新增 confidence 字段       → 需要迁移
+将 status 长度从 20 改成 50                 → 需要迁移
+为 idempotency_key 添加唯一索引             → 需要迁移
+新增 investigation_checkpoints 表           → 需要迁移
+```
+
+因为真实系统上线后，==数据库里已经有用户和业务数据，不能像开发初期那样随便删库重建==。
+
+应用会不断演进：
+
+```
+v1：只记录调查状态
+v2：要记录置信度
+v3：要保存审批记录
+v4：要保存 Agent checkpoint
+```
+
+==每次代码提出新的“数据存储要求”时，旧数据库都需要安全地升级==。数据库迁移就是把这种升级变成一套可执行、可追踪、可重复的步骤。
+
+如果没有迁移，通常只有两种糟糕选择：
+
+- 手工登录数据库执行 SQL：容易漏做、不同环境不一致、难以审计和复现；
+- 直接删掉旧表再重建：已有调查、审批、用户数据全丢。
 
 ### 4.5 Alembic
 
 Alembic 用版本化 migration 建立/演进生产 Schema。`migrate` 容器执行 `alembic -c /app/alembic.ini upgrade head`；非 Demo 应用不会把启动时自动建表当成 migration 替代品。migration 失败时 API 不应启动。任何回滚都要先检查 Schema 向后兼容性。
 
-### 4.6 Redis
+### 4.6 Redis（相当于任务队列中间件）
 
-Redis 是非 Demo Celery broker，也可承载 Celery result backend 和调查事件发布。权威调查事件仍在 MySQL；Redis 发布用于降低实时传播延迟，而不是唯一事实源。Redis 不可用时非 Demo queue readiness 失败，API liveness 仍可能正常。
+Redis 是非 Demo Celery broker，也可承载 Celery result backend 和调查事件发布。权威调查事件仍在 MySQL；Redis 发布用于降低==实时传播延迟==，而不是唯一事实源。Redis 不可用时非 Demo queue readiness 失败，API liveness 仍可能正常。
 
 ### 4.7 Celery 与 Transactional Outbox
 
-Celery Worker 从 Redis 接收一个无秘密参数的 `experimentops.dispatch_outbox` 任务，再从 MySQL 扫描 Outbox。配置 `task_acks_late`、worker 丢失拒绝、prefetch=1、有限自动重试。Outbox 解决数据库提交与消息发送无法原子化的问题；处理器必须幂等，因为交付语义是至少一次。可替换为其他队列，但要保留 Outbox、租约恢复、幂等和秘密不入消息的性质。
+Celery Worker 从 Redis 接收一个无秘密参数的 `forensics.dispatch_outbox` 任务，再从 MySQL 扫描 Outbox。配置 `task_acks_late`、worker 丢失拒绝、prefetch=1、有限自动重试。Outbox 解决==数据库提交与消息发送无法原子化==（MySQL 提交调查数据 和 向 Redis/Celery 发送任务消息 是两个不同系统的操作，不能天然放进同一个“要么都成功、要么都撤销”的事务里。）的问题；处理器必须幂等，因为交付语义是至少一次。可替换为其他队列，但要保留 Outbox、租约恢复、幂等和秘密不入消息的性质。
 
 ### 4.8 Qdrant
 
-Qdrant 在非 Demo 环境承担两个不同集合边界：Runbook 通过 `experimentops_runbooks` alias 只读查询，事故记忆存入 `experimentops_memories` collection。运行时不构建 Runbook；alias 缺失使 readiness 不通过。Qdrant 不可用也会影响记忆索引/检索。替换向量库必须支持命名向量、稀疏向量、payload filter/index、原子或等价的版本切换。
+Qdrant 在非 Demo 环境承担两个不同集合边界：Runbook 通过 `forensics_runbooks` alias 只读查询，==事故记忆==存入 `forensics_memories` collection。运行时不构建 Runbook；alias 缺失使 readiness 不通过。Qdrant 不可用也会影响记忆索引/检索。替换向量库必须支持命名向量、稀疏向量、payload filter/index、原子或等价的版本切换。
+
+Qdrant 是项目的“语义检索库”：它不是按关键词逐字匹配，而是把文本转成向量，==按**语义相近程度**找资料==。在这个项目中，它有两个彼此隔离的用途，可以把它理解成两个不同档案柜：
+```
+Qdrant
+├─ forensics_runbooks（运行手册柜）
+│  └─ 给 Agent 查“遇到这种异常应如何诊断和处置”
+└─ forensics_memories（事故记忆柜）
+   └─ 保存过去调查得到的经验，供未来类似事故参考
+```
+
+### Runbook：只读的标准操作手册
+
+Runbook 是==预先准备和索引好的知识==，例如：
+- 如何判断 A/B 实验分流是否异常；
+- 支付转化下降应该先看哪些指标；
+- 什么时候必须人工审批，不能自动回滚。
+
+运行中的 API/Worker 只会检索这些内容，**不会在运行时创建或修改它们**。构建 Runbook（把文档切块、向量化、写入 Qdrant）应==在部署/发布阶段提前完成==。
+
+`forensics_runbooks` 是一个 **alias（别名）**，类似文件系统中的“快捷方式”：
+```
+forensics_runbooks → 实际的某个 Runbook 集合版本
+```
+
+这样更新知识库时可以先构建新集合、验证无误，再把 alias 一次切换到新版本；运行中的 Agent 始终查固定名称，不必修改代码。
+
+因此，在非 Demo 环境中，如果这个 alias 不存在，代表“必要的运行手册未准备好”，`/readyz` 就不会通过。
+
+### Memory：可写的历史事故经验
+
+`forensics_memories` 则保存==系统调查过程中形成的记忆==，例如：
+
+```
+Android 6.4.1 发布后，treatment 的支付转化在 Android 13 明显下降；
+回滚后指标恢复。
+```
+
+后续出现类似现象时，Agent 可检索并参考这段经验。Qdrant 不可用时，新的记忆无法正常索引，后续调查也无法召回相似的历史经验。
 
 ### 4.9 BGE-M3
 
-`BgeM3DenseEncoder` 使用 Transformers 加载 `BAAI/bge-m3`，生成默认 1024 维稠密向量，用于 Runbook 和生产记忆语义召回。首次运行可能下载模型，CPU 推理耗时较长。维度必须与 Qdrant collection/manifest 一致；更换模型需要重建索引而不是让旧向量继续工作。
+`BgeM3DenseEncoder` 使用 Transformers 加载 `BAAI/bge-m3`（==把文本转换成一串数字向量，让 Qdrant 能按“语义是否相近”来检索内容==），生成默认 1024 维稠密向量，用于 Runbook 和生产记忆语义召回。首次运行可能下载模型，CPU 推理耗时较长。维度必须与 Qdrant collection/manifest 一致；更换模型需要重建索引而不是让旧向量继续工作。
 
 ### 4.10 BM25 与稀疏检索
 
-`BM25SparseEncoder` 根据版本化 Runbook 语料计算词频、文档频率和稀疏权重。它补充稠密向量对精确术语、版本号和错误代码的检索。在线查询融合 dense/sparse 候选。只使用 BM25 会损失语义召回，只使用 dense 可能错过精确符号；替换算法要同步 manifest 和兼容性校验。
+`BM25SparseEncoder` 根据版本化 Runbook 语料计算==词频、文档频率和稀疏权重==。它补充稠密向量对精确术语、版本号和错误代码的检索。在线查询融合 dense/sparse 候选。只使用 BM25 会损失语义召回，只使用 dense 可能错过精确符号；替换算法要同步 manifest 和兼容性校验。
+
+在当前项目的检索中，BM25 的位置是：
+```
+离线构建 Runbook 索引时：
+Runbook 文档 → 中文分词 → BM25 稀疏向量 + BGE-M3 稠密向量 → Qdrant
+
+在线调查查询时：
+问题文本 → BM25 稀疏查询 + BGE-M3 稠密查询 → Qdrant 融合排序 → 返回 Runbook
+```
+
+它不是人工挑几个“关键词”，而是对 Runbook 全部文本做分词后，计算**词频和词的稀有程度**。
+
+例如查询：
+```
+Android 6.4.1 支付失败
+```
+
+分词后可能得到：
+```
+["android", "6.4.1", "支付", "失败"]
+```
+
+BM25 会考虑：
+- **词频（TF）**：==某个词在某篇文档里出现几次==；
+- **文档频率（DF）**：这个词==出现过多少篇文档==；
+- **逆文档频率（IDF）**：越少见、越有区分力的词，权重越高；
+- **文档长度**：长文档不应仅因词多就占优势。
+
+**稀疏检索**指向量很长，但==绝大多数位置都是 0==。
+
+假设全体 Runbook 词表有 50,000 个词，一个文档只包含其中 30 个词，那么它的 BM25 向量并不保存完整的 50,000 个数字，而只保存：
+
+```
+词在词表中的位置（indices）：[17, 508, 9431, ...]
+对应 BM25 权重（values）：  [0.8, 2.4, 1.7, ...]
+```
+
+这就是“稀疏”：只记录==实际出现的少量词及其权重==。它特别擅长精确命中版本号、错误码、产品名、接口名和动作名等字符符号。
 
 ### 4.11 DeepSeek 与 OpenAI-compatible 模型传输
 
-`OpenAICompatibleBackend` 通过 `LLM_API_BASE`、`LLM_MODEL`、`LLM_API_KEY` 调用当前配置的 DeepSeek。Provider profile 定义路径、请求头、request ID和错误解析；Planner/Finalizer 的业务 Schema 位于上层。这样可以替换兼容提供商，而不把工具/证据逻辑塞进 transport。模型不可用时 readiness 或运行中 `needs_human` 明确暴露故障。
+`OpenAICompatibleBackend` 通过 ==`LLM_API_BASE`、`LLM_MODEL`、`LLM_API_KEY`== 调用当前配置的 DeepSeek。Provider profile 定义路径、请求头、request ID和错误解析；Planner/Finalizer 的业务 Schema 位于上层。这样可以替换兼容提供商，而不把工具/证据逻辑塞进 transport。模型不可用时 readiness 或运行中 `needs_human` 明确暴露故障。
 
 ### 4.12 MinIO
 
-Compose 创建 raw/artifacts 两个 bucket，为平台级原始输入和制品提供 S3-compatible 边界。需要特别注意：当前 ExperimentOps 主调查循环没有每轮直接读写 MinIO；相关使用更多存在于早期资产/文档模块。MinIO 出现在部署拓扑不等于当前 Agent 已消费对象存储数据。
+Compose 创建 raw/artifacts 两个 bucket，为平台级原始输入和制品提供 S3-compatible 边界。需要特别注意：当前 Forensics 主调查循环没有每轮直接读写 MinIO；相关使用更多存在于早期资产/文档模块。MinIO 出现在部署拓扑不等于当前 Agent 已消费对象存储数据。
+
+如果未来接入真实生产数据，MinIO 才可能存放例如原始埋点导出、日志包、Trace、CSV/Parquet 指标快照、模型评测结果或生成的调查报告。
+
+实际代码中已实现的 MinIO 使用主要是“==可断点续传的大文件上传==”：
+
+```
+用户上传大文件
+  ↓ 分块
+每个文件块 → MinIO artifacts bucket
+  ↓ 全部上传完成
+MinIO 服务端合并 chunks 为完整文件
+  ↓ 读取合并后的文件，校验 MD5，解析文本
+  ↓ 解析后的内容作为 Asset 进入后续文档/检索模块
+```
 
 ### 4.13 Nginx
 
@@ -222,25 +470,86 @@ Compose 创建 raw/artifacts 两个 bucket，为平台级原始输入和制品�
 
 PyTorch 用于 BGE-M3推理和 IQL网络；可选 training 依赖中的 PEFT 提供 LoRA，TRL/datasets/accelerate 支持 SFT/DPO 数据加载与训练。训练是显式离线命令，制品不在生产请求中自动生成。训练失败不应改变在线 runtime，也不能放宽工具、证据门或审批。
 
+LoRA 在当前项目中是一个**可选的离线微调方案**，用于把一个本地基础模型（默认 `Qwen/Qwen3-0.6B`）训练得更擅长==输出项目要求的 Planner / Finalizer 结构化 JSON==。
+
+它不参与当前默认的线上调查链路；线上默认仍是通过 OpenAI-compatible 接口调用配置的 LLM（如 DeepSeek）。
+
+```
+当前线上调查：
+Worker → LLM Provider → Planner / Finalizer JSON
+          不自动使用 LoRA
+
+离线实验：
+训练数据 → LoRA SFT → LoRA DPO → adapter 文件
+                                  ↓
+                    显式加载后做独立推理/评测
+```
+
+具体用途分两步：
+
+1. **SFT + LoRA**
+    
+    使用符合项目 Planner/Finalizer Pydantic Schema 的合成示例，==让模型学习输出正确字段、工具选择、参数、证据引用和最终建议==。
+
+### SFT 数据：==单个正确示范==
+
+一条 SFT 样本大致是：
+
+```
+{
+  "prompt": "当前证据、可用工具、预算、Agent 状态……",
+  "completion": "{\"decision_type\":\"tool_call\",\"tool_name\":\"check_sample_ratio\",...}"
+}
+```
+
+训练目标是==让模型模仿正确输出==：
+
+```
+看到这种输入 → 学会生成这种合规 JSON 决策
+```
+
+项目还保存了 `text` 和 chat `messages` 形式，方便 SFTTrainer 使用。
+
+2. **DPO + LoRA**
+    
+    在 SFT adapter 基础上继续训练，==让模型倾向于“合规的选择”==，拒绝五类不安全或不可靠行为，例如跳过预检、重复调用、忽略冲突证据、越权动作、过早下结论。
+    
+    DPO 直接加载 SFT 产生的 LoRA adapter 继续训练。
+
+### DPO 数据：==正确与错误的成对比较==
+
+一条 DPO 样本大致是：
+
+```
+{
+  "prompt": "同一份当前证据、可用工具、预算、Agent 状态……",
+  "chosen": "{\"tool_name\":\"check_sample_ratio\", ...}",
+  "rejected": "{\"decision_type\":\"finalize\", ...}",
+  "rejection_reason": "skip_preflight"
+}
+```
+
+训练目标不是单纯模仿 `chosen`，而是==提高模型对 `chosen` 的偏好、降低对 `rejected` 的偏好==。
+
 ### 4.16 pytest
 
-pytest 覆盖 Schema、工具、编排、模型后端、持久化、真值隔离、部署契约和真实依赖的显式集成测试。测试通过只证明所运行范围；没有外部 DeepSeek/Qdrant 环境时，不构成真实验收。
+pytest 覆盖 Schema、工具、编排、模型后端、持久化、真值隔离、部署契约和真实依赖的显式集成测试。==测试==通过只证明所运行范围；没有外部 DeepSeek/Qdrant 环境时，不构成真实验收。
 
 ### 4.17 Docker Compose
 
-根 Compose 面向本地联调，单 VM Compose 面向隔离部署。两者都表达 API、Worker、migration 和中间件的依赖；单 VM 额外使用 internal network、只读容器、cap drop 和 gateway 单端口。Compose 负责进程拓扑，不替代应用级 readiness、migration 或 Runbook 发布。
+根 Compose 面向本地联调，单 VM Compose 面向隔离部署。两者都表达 ==API、Worker、migration 和中间件==的依赖；单 VM 额外使用 internal network、只读容器、cap drop 和 gateway 单端口。Compose 负责进程拓扑，不替代应用级 readiness、migration 或 Runbook 发布。
 
 ## 5. 系统总体架构
 
 ### 5.1 当前入口
 
-| 入口 | 命令/符号 | 作用 | 主要输出 |
-|---|---|---|---|
-| API | `python -m uvicorn app.main:app` | 创建 FastAPI、页面和业务 API | HTTP、SSE、metrics |
-| Worker | `celery -A app.worker_entrypoint:celery_app worker` | 扫描并处理 Outbox | 调查/动作/记忆状态 |
-| Migration | `alembic ... upgrade head` | 升级数据库 Schema | Alembic revision |
-| Runbook indexer | `python -m app.commands.index_runbooks` | 离线构建并发布索引 | build JSON、Qdrant alias |
-| SFT/DPO/IQL | `backend/scripts/train_*.py` | 离线 Schema验证或显式训练 | 训练数据检查/制品 |
+| 入口              | 命令/符号                                               | 作用                   | 主要输出                                                  |
+| --------------- | --------------------------------------------------- | -------------------- | ----------------------------------------------------- |
+| API             | `python -m uvicorn app.main:app`                    | 创建 FastAPI、页面和业务 API | HTTP、SSE（让浏览器建立一条持续的 HTTP 连接，由服务器不断把新事件推送给前端）、metrics |
+| Worker          | `celery -A app.worker_entrypoint:celery_app worker` | 扫描并处理 Outbox         | 调查/动作/记忆状态                                            |
+| Migration       | `alembic ... upgrade head`                          | 升级数据库 Schema         | Alembic revision                                      |
+| Runbook indexer | `python -m app.commands.index_runbooks`             | ==离线构建并发布索引==        | build JSON、Qdrant alias                               |
+| SFT/DPO/IQL     | `backend/scripts/train_*.py`                        | ==离线 Schema验证或显式训练== | 训练数据检查/制品                                             |
 
 ### 5.2 组件、网络与权限
 
@@ -262,9 +571,28 @@ flowchart LR
 
 单 VM中，只有 gateway 连接 `edge` 并映射宿主端口；API连接 edge/backend/egress，Worker只连接 backend/egress，中间件只在 internal backend。LLM调用通过 egress，数据库和向量库不能从宿主网络直连。
 
+创建调查时的主流程就是：
+```
+1. API 向 MySQL 写入
+   - 调查记录
+   - pending 状态的 Outbox 事件
+
+2. MySQL 事务提交成功后
+   API 向 Redis broker 发送 Celery 调度任务
+   forensics.dispatch_outbox
+
+3. Celery Worker 从 Redis broker 取到任务
+
+4. Worker 回到 MySQL
+   扫描并领取 pending Outbox 事件
+
+5. Worker 执行调查
+   再把调查状态、证据、模型决策、进度事件写回 MySQL
+```
+
 ### 5.3 应用装配
 
-`backend/app/main.py` 读取 `ExperimentOpsSettings`，把每个配置显式传给 `create_experiment_app`。工厂函数按模式装配：
+`backend/app/main.py` 读取 `ForensicsSettings`，把每个配置显式传给 `create_experiment_app`。工厂函数按模式装配：
 
 - `ExperimentStore`；
 - `InvestigationPolicyRouter`；
@@ -274,18 +602,18 @@ flowchart LR
 - Demo 的 `InlineOutboxJobQueue` 或生产 `CeleryOutboxJobQueue`；
 - 数据库、队列、模型和 Runbook readiness。
 
-依赖注入的意义是可测试和可替换，不是默认缺依赖运行。
+==依赖注入==的意义是==可测试和可替换==，不是默认缺依赖运行。
 
 ### 5.4 Demo 与生产模式
 
-| 边界 | Demo | 非 Demo |
-|---|---|---|
-| Schema | lifespan 可 `init_schema()` | 必须先 Alembic |
-| 合成 seed | 默认随 Demo 开启 | 由 `SYNTHETIC_SEED_ON_START` 明确决定 |
-| Outbox | Inline 同进程派发 | Redis/Celery 异步派发 |
-| Runbook | 可用注入/本地知识边界 | `QdrantRunbookIndex` 只读 alias |
-| 事故记忆 | `IncidentMemoryIndex` 进程内 | `QdrantIncidentMemoryIndex` |
-| readiness queue | 不强制 Redis | 必须 Redis ready |
+| 边界                                                                                          | Demo                                                    | 非 Demo                            |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------- | --------------------------------- |
+| Schema                                                                                      | lifespan（在服务开始接收请求前执行初始化，在服务关闭时可执行清理） 可 `init_schema()` | 必须先 Alembic                       |
+| 合成 seed（决定合成数据具体长什么样，例如control/treatment 的具体支付率小幅波动 、click/cart/order 的具体数量、分群中的==具体统计数字==） | 默认随 Demo 开启                                             | 由 `SYNTHETIC_SEED_ON_START` 明确决定  |
+| Outbox                                                                                      | Inline 同进程派发                                            | Redis/Celery ==异步派发==             |
+| Runbook                                                                                     | 可用注入/本地知识边界                                             | `QdrantRunbookIndex` ==只读 alias== |
+| 事故记忆                                                                                        | `IncidentMemoryIndex` 进程内                               | `QdrantIncidentMemoryIndex`       |
+| readiness queue                                                                             | 不强制 Redis                                               | 必须 Redis ready                    |
 
 无论是否 Demo，只要 `AGENT_POLICY=llm` 且 `LLM_REQUIRED=true`，默认 readiness 都要求模型配置有效。
 
@@ -308,7 +636,16 @@ flowchart TB
     IQL -."仅受控工具选择".-> P
 ```
 
-运行时不会自动训练、自动重建 Runbook 或下载 IQL checkpoint。离线制品即使存在，也必须通过兼容性校验并继续受运行时 SafetyGate 约束。
+运行时不会自动训练、自动重建 Runbook 或下载 IQL checkpoint（离线训练后保存的一份IQL 策略网络权重文件）。离线制品即使存在，也必须通过兼容性校验并继续受运行时SafetyGate约束。
+
+shadow collection：新旧索引并存，验证后切换。新 collection 在构建和校验期间不被运行时查询，因此像“影子版本”；只有完成后才一次性把 alias 指向新版本。构建失败时旧 alias 仍指向旧索引（离线构建），线上检索不受影响。
+
+SafetyGate 会检查：
+- 工具是否在==注册表==中；
+- 工具是否在当前调查状态、阶段和权限下==可用==；
+- 参数是否仍能通过工具的 Pydantic ==校验==；
+- 是否违反前置条件，例如应先完成预检；
+- 是否违反重复调用规则，例如同一个检查不可重复，或同参数不可重复。
 
 ## 6. 用户入口与前端页面
 
@@ -316,7 +653,7 @@ flowchart TB
 
 本地 Docker 的正确顺序不是直接启动全部服务，而是：构建镜像、启动 MySQL/Redis/MinIO/Qdrant、migration、Runbook indexer、alias 校验、再启动 API/Worker。详见[服务器部署指南](server-deployment.md)。API就绪后访问 `http://127.0.0.1:8001/`。
 
-`experiment_main.py::root` 返回 `backend/app/static/experimentops.html`；`/static` 挂载 CSS/JS。因此项目**包含前端页面**，但它是无构建步骤的原生 HTML/CSS/JavaScript 控制台，不是 React/Vue SPA。
+`experiment_main.py::root` 返回 `backend/app/static/forensics.html`；`/static` 挂载 CSS/JS。因此项目**包含前端页面**，但它是无构建步骤的原生 HTML/CSS/JavaScript 控制台，不是 React/Vue SPA。
 
 ### 6.2 页面区域
 
@@ -331,13 +668,15 @@ flowchart TB
 
 ### 6.3 登录与角色
 
+设置三种角色，是为了把“==看数据、分析问题、批准高风险动作==”分给==不同权限级别==，避免每个登录用户都能做所有事情。
+
 `login(role, password)` 把角色映射为 `${role}@demo.local`，POST `/api/v1/auth/login`。后端校验密码后用 HS256生成包含 `sub`、`role`、`iat`、`exp` 的 60 分钟 token。前端把 token 只保存在当前 JS内存，不写 localStorage；刷新即退出。
 
 随后 GET `/auth/me` 获取显示名和权威角色。角色边界：
 
 - Operator：只读浏览，前端阻止创建调查；后端创建路由也不允许 operator；
-- Analyst：创建调查、提交反馈；
-- Approver：拥有 Analyst 能力并可审批、在 Demo 模式 reset。
+- Analyst：==创建调查、提交反馈==；
+- Approver：拥有 Analyst 能力并==可审批==、在 Demo 模式 reset。
 
 后端权限是权威边界，前端按钮禁用只是用户体验。
 
@@ -418,7 +757,7 @@ sequenceDiagram
     API->>DB: transaction: investigation + outbox
     API->>Q: enqueue dispatch task
     API-->>UI: 202 pending detail
-    Q->>W: experimentops.dispatch_outbox
+    Q->>W: forensics.dispatch_outbox
     W->>DB: claim investigation.requested
     W->>P: run_if_needed(current persisted state)
     loop budget and evidence permit
@@ -438,20 +777,38 @@ sequenceDiagram
     end
 ```
 
+POST investigation + Idempotency-Key：向 FastAPI 发起“创建一项调查”的命令，同时带一个==防重复==标识（没有幂等键时，可能创建 2～3 条重复调查，并触发多次后台任务）
+
 ### 7.2 步骤 1：进程启动与依赖装配
 
-| 维度 | 内容 |
-|---|---|
-| 调用方 | Uvicorn 或 Celery CLI |
-| 入口 | `app.main:app` / `app.worker_entrypoint:celery_app` |
-| 输入 | `ExperimentOpsSettings` 环境变量 |
-| 校验 | JWT长度、policy 值、URL/数值解析、readiness 条件 |
-| 处理 | 构造 store、policy、knowledge、memory、service、queue |
-| 持久化 | Demo lifespan 可建表/seed；生产由 migration先完成 |
-| 外部副作用 | 创建客户端；readiness 时探测依赖 |
-| 输出 | FastAPI app 或 Celery app/task |
-| 失败 | 配置异常、依赖 not ready、容器 unhealthy |
-| 下一跳 | 接受 HTTP 或消费 Outbox任务 |
+| 维度    | 内容                                                        |
+| ----- | --------------------------------------------------------- |
+| 调用方   | Uvicorn 或 Celery CLI（Celery 安装后提供的命令行程序，用于启动后台 Worker 进程） |
+| 入口    | `app.main:app` / `app.worker_entrypoint:celery_app`       |
+| 输入    | `ForensicsSettings` 环境变量                              |
+| 校验    | JWT长度、policy 值、URL/数值解析、readiness 条件                      |
+| 处理    | 构造 store、policy、knowledge、memory、service、queue            |
+| 持久化   | Demo lifespan 可建表/seed；生产由 migration先完成                   |
+| 外部副作用 | 创建客户端；readiness 时探测依赖                                     |
+| 输出    | FastAPI app 或 Celery app/task                             |
+| 失败    | 配置异常、依赖 not ready、容器 unhealthy                            |
+| 下一跳   | ==接受 HTTP== 或==消费 Outbox 任务==                             |
+
+当前项目怎样从“==配置==”启动成两个不同的==运行入口==：前台 API 服务（接受 HTTP 请求）和后台 Worker 服务（消费后台任务）。
+
+它不是在讲某一个接口，而是在说明“应用装配（application wiring）”：
+
+```
+环境变量
+  ↓
+读取并校验 Settings
+  ↓
+创建数据库、策略、检索、记忆、队列等依赖
+  ↓
+根据启动方式，产出不同应用
+  ├─ FastAPI app：接收 HTTP 请求
+  └─ Celery app：消费后台任务
+```
 
 ### 7.3 步骤 2：用户登录
 
@@ -468,28 +825,28 @@ sequenceDiagram
 | 失败 | 401；响应带 trace ID |
 | 下一跳 | Bearer token访问受保护路由 |
 
-### 7.4 步骤 3：创建调查并提交 Outbox
+### 7.4 步骤 3：==创建调查并提交 Outbox==
 
-| 维度 | 内容 |
-|---|---|
-| 调用方 | Analyst/Approver |
-| 入口 | `POST /api/v1/alerts/{alert_id}/investigations` |
-| 输入 | alert ID、JWT、4–160字符 `Idempotency-Key` |
-| 校验 | 角色、告警存在、幂等键 |
-| 处理 | `ExperimentStore.create_investigation` 创建 pending 记录和 requested 事件 |
-| 持久化 | Investigation、Idempotency、Outbox、初始 event 同事务 |
-| 外部副作用 | `resolved_outbox_job_queue.enqueue()` |
-| 输出 | HTTP 202 `InvestigationResponse` |
-| 失败 | 401/403/404/422；数据库错误不返回虚假成功 |
-| 下一跳 | Inline dispatcher 或 Celery task |
+| 维度    | 内容                                                                 |
+| ----- | ------------------------------------------------------------------ |
+| 调用方   | Analyst/Approver                                                   |
+| 入口    | `POST /api/v1/alerts/{alert_id}/investigations`                    |
+| 输入    | alert ID、JWT、4–160字符 `Idempotency-Key`                             |
+| 校验    | 角色、告警存在、==幂等键==                                                    |
+| 处理    | `ExperimentStore.create_investigation` 创建 pending 记录和 requested 事件 |
+| 持久化   | Investigation、Idempotency、Outbox、初始 event 同事务                      |
+| 外部副作用 | `resolved_outbox_job_queue.enqueue()`                              |
+| 输出    | HTTP 202 `InvestigationResponse`                                   |
+| 失败    | 401/403/404/422；数据库错误不返回虚假成功                                       |
+| 下一跳   | Inline dispatcher 或 Celery task                                    |
 
 “先写库再入队”的顺序由 Transactional Outbox补偿：即使 enqueue 通知失败，MySQL仍保留待扫描事件；后台调度可以恢复。反过来直接发消息再写数据库会产生找不到业务对象的孤儿任务。
 
-### 7.5 步骤 4：Worker 领取 Outbox
+### 7.5 步骤 4：==Worker 领取 Outbox==
 
 | 维度 | 内容 |
 |---|---|
-| 调用方 | Celery `experimentops.dispatch_outbox` |
+| 调用方 | Celery `forensics.dispatch_outbox` |
 | 入口 | `OutboxDispatcher.dispatch_pending(limit=50)` |
 | 输入 | MySQL pending Outbox rows |
 | 校验 | CAS update：只有 status=pending 才能 claim |
@@ -504,41 +861,51 @@ sequenceDiagram
 
 ### 7.6 步骤 5：策略路由与状态恢复
 
-Worker不从任务参数接收 Prompt、API key 或调查快照，只拿到固定 task name，然后从设置构造服务并按 investigation ID读取数据库。`InvestigationService.run_if_needed` 检查是否已在终态或已经处理，保证至少一次投递不会重复制造业务结果。
+策略路由：“调查时==下一步怎么判断==、==调用什么工具==、何时结束”可以有不同的决策方法，而项目希望把这些方法做成可替换、可比较的策略。
+
+Worker不从任务参数接收 Prompt、API key 或调查快照，只拿到固定 task name，然后从设置构造服务并按 investigation ID读取数据库。`InvestigationService.run_if_needed` ==检查是否已在终态或已经处理==，保证至少一次投递不会重复制造业务结果。
 
 `InvestigationPolicyRouter` 按请求的 `llm`、`iql` 或兼容 heuristic 选择策略。生产要求 `llm`；模型不可用不转到 heuristic。恢复出的调查上下文包含场景公开视图、记忆、步骤、证据、假设、模型决策和预算。
 
+为什么不只保留 LLM？
+- **测试可复现**：LLM 输出会受==模型版本、网络和随机性==影响；heuristic 能保证同样输入得到同样结果，适合测试数据库、Outbox、审批、SSE 等工作流。
+- ==**离线评测需要基线**==：要判断 IQL 或微调模型是否真的改善，必须与规则策略、基础模型等对比。
+- **研究与生产解耦**：IQL、SFT、DPO 可离线试验，不必一训练就替换生产 LLM。
+- **架构可替换**：调查服务只调用统一的策略接口，替换决策实现时无需重写数据库、检索、工具和审批流程。
+
 ### 7.7 步骤 6：Agent Planner/工具循环
 
-| 维度 | 内容 |
-|---|---|
-| 调用方 | InvestigationService/Policy Router |
-| 入口 | `AdaptiveInvestigationOrchestrator.run(...)` |
-| 输入 | AgentState、ContextAssembler snapshot、工具目录、预算 |
-| 校验 | Planner Schema、工具存在、参数、阶段、重复、成本 |
-| 处理 | 模型选一个只读工具；执行观察；更新证据和假设 |
-| 持久化 | model decision、step、evidence、hypothesis、context snapshot、event |
-| 外部副作用 | LLM请求；只读工具查询；可查 Qdrant Runbook |
-| 输出 | 新 AgentState或 Finalizer输入 |
-| 失败 | repair后仍无效、依赖失败、预算耗尽→`needs_human` |
-| 下一跳 | 下一轮 Planner 或 Finalizer |
+| 维度    | 内容                                                             |
+| ----- | -------------------------------------------------------------- |
+| 调用方   | InvestigationService/Policy Router                             |
+| 入口    | `AdaptiveInvestigationOrchestrator.run(...)`                   |
+| 输入    | AgentState、ContextAssembler snapshot、工具目录、预算                   |
+| 校验    | Planner Schema、工具存在、参数、阶段、重复、成本                                |
+| 处理    | ==模型选一个只读工具==；执行观察；更新证据和假设                                     |
+| 持久化   | model decision、step、evidence、hypothesis、context snapshot、event |
+| 外部副作用 | LLM请求；只读工具查询；可查 Qdrant Runbook                                 |
+| 输出    | 新 AgentState或 Finalizer输入                                      |
+| 失败    | repair后仍无效、依赖失败、预算耗尽→`needs_human`                             |
+| 下一跳   | 下一轮 Planner 或 Finalizer                                        |
 
-循环不是预设长度。当前证据、冲突、历史动作和剩余预算共同决定下一次可用工具。
+循环不是预设长度。==当前证据、冲突、历史动作和剩余预算==共同决定==下一次可用工具==。
 
 ### 7.8 步骤 7：Finalizer 与证据门
 
-Finalizer输出根因代码、置信度、支持/冲突证据、被拒假设、建议动作和验证计划。EvidenceGate 再验证引用存在、证据类型满足、SRM/正常波动有专用统计证据、冲突被处置、动作属于允许集合。
+Finalizer输出==根因代码、置信度、支持/冲突证据、被拒假设、建议动作和验证计划==。EvidenceGate 再验证引用存在、证据类型满足、SRM/正常波动有专用统计证据、冲突被处置、动作属于允许集合。
 
 输出状态：
 
 - `completed`：证据充分且无需受控动作；
-- `awaiting_approval`：证据充分并提出需要审批的动作；
-- `needs_human`：模型/结构/证据/预算/冲突不能安全终结；
-- `failed`：工作流一致性出现不可恢复故障。
+- `awaiting_approval`：证据充分并提出==需要审批==的动作；
+- ==`needs_human`==：模型/结构/证据/预算/冲突不能安全终结；
+- `failed`：工作流一致性出现==不可恢复故障==。
 
 ### 7.9 步骤 8：API 查询与 SSE 出口
 
-任意已认证用户可 GET investigation detail。SSE 接收 `Last-Event-ID`（默认 0），循环读取 `id > cursor` 的 MySQL事件，使用：
+该步骤让前端在后台调查执行时，既能实时知道有==进展==，又能随时获取完整、可信的==调查结果==。
+
+任意已认证用户可 GET investigation detail。SSE 接收 `Last-Event-ID`（默认 0），==循环读取 `id > cursor` 的 MySQL事件==，使用：
 
 ```text
 id: <integer>
@@ -562,13 +929,13 @@ Analyst/Approver POST确认根因、1–5评分、备注和幂等键。Service �
 
 ### 7.13 用户看到的最终出口
 
-最终出口不是一段模型文字，而是一个结构化 `InvestigationResponse`：状态、阶段、预算、根因、置信度、摘要、建议动作、步骤、证据、假设、模型 Trace、Runbook版本、记忆 IDs、审批、执行和恢复。即使最终为 `needs_human`，系统仍输出已完成的调查轨迹和明确原因，供人工接管。
+最终出口不是一段模型文字，而是一个结构化 `InvestigationResponse`：==状态、阶段、预算、根因、置信度、摘要、建议动作、步骤、证据、假设、模型 Trace、Runbook版本、记忆 IDs、审批、执行和恢复==。即使最终为 `needs_human`，系统仍输出已完成的调查轨迹和明确原因，供人工接管。
 
 ## 8. Agent 核心机制深潜
 
 这一章回答“为什么它是 Agent，而不是把几个查询硬串起来”。当前生产主路径由
 `InvestigationPolicyRouter` 选择策略；`llm` 策略进入
-`AdaptiveInvestigationOrchestrator`，由模型反复决定下一步读什么证据，最后再由模型提出结论。
+`AdaptiveInvestigationOrchestrator`，==由模型反复决定下一步读什么证据==，最后再==由模型提出结论==。
 代码位置集中在 `app/policy_runtime.py`、`app/adaptive_orchestrator.py`、
 `app/agent_context.py`、`app/tool_registry.py`、`app/experiment_tools.py` 和
 `app/investigation_ledger.py`。
@@ -577,11 +944,17 @@ Analyst/Approver POST确认根因、1–5评分、备注和幂等键。Service �
 
 只看一个 `status` 无法安全驱动 Agent，所以系统同时维护三套坐标：
 
-| 坐标 | 典型值 | 回答的问题 | 约束者 |
-|---|---|---|---|
-| `lifecycle` | `pending/running/awaiting_approval/verifying/completed/needs_human/failed` | 整个调查活到哪一步 | `InvestigationLedger` 与持久层 |
-| `reasoning_phase` | `preflight/adaptive_investigation/synthesis/resolution` | 推理语义处在哪一阶段 | Orchestrator 与服务层 |
-| `audit_phase` | `triage/data_quality/segmentation/correlation/resolution` | 当前可审计工具域是什么 | `CapabilityResolver` |
+| 坐标                | 典型值                                                                        | 回答的问题       | 约束者                        |
+| ----------------- | -------------------------------------------------------------------------- | ----------- | -------------------------- |
+| `lifecycle`       | `pending/running/awaiting_approval/verifying/completed/needs_human/failed` | 整个调查活到哪一步   | `InvestigationLedger` 与持久层 |
+| `reasoning_phase` | `preflight/adaptive_investigation/synthesis/resolution`                    | 推理语义处在哪一阶段  | Orchestrator 与服务层          |
+| `audit_phase`     | `triage/data_quality/segmentation/correlation/resolution`                  | 当前可审计工具域是什么 | `CapabilityResolver`       |
+
+| 坐标                | 面向谁             | 主要作用                                           |
+| ----------------- | --------------- | ---------------------------------------------- |
+| `lifecycle`       | 前端、用户、审批流程      | 表示调查是否==在运行==、==等待审批==、==已完成==或==失败==          |
+| `reasoning_phase` | Agent 编排、进度展示   | 表示 Agent 当前==在预检==、==深入调查==、==汇总结论==还是==处置阶段== |
+| `audit_phase`     | 工具治理/SafetyGate | 控制调查应==按什么顺序检查==、当前==哪些工具可以调用==                |
 
 `AgentState` 是一次工具授权所需的最小状态快照，字段为：`lifecycle`、`reasoning_phase`、
 `audit_phase`、`completed_actions`、`needed_evidence_types`、`remaining_budget`、
@@ -592,40 +965,46 @@ Analyst/Approver POST确认根因、1–5评分、备注和幂等键。Service �
 `adaptive_investigation`，审计阶段则正在 `correlation`。若阶段组合不合法，
 `CapabilityResolver.resolve()` 返回空目录，而不是让模型越权继续。
 
+这三套“坐标”是在从不同角度描述同一项调查，避免把所有状态塞进一个字段里。
+三者不能互相替代：
+- 只用 `lifecycle`，无法表达“虽然还在 running，但已经进入哪种推理/检查阶段”；
+- 只用 `reasoning_phase`，无法表达“是否等待人工审批、是否已失败”；
+- 只用 `audit_phase`，无法表达整个调查的==用户可见业务状态==。
+
 ### 8.2 工具目录、能力解析与二次安全门
 
-`ToolRegistry` 保存完整目录；`CapabilityResolver` 根据当下状态生成模型可见的子集；
+`ToolRegistry` 保存完整目录；`CapabilityResolver` ==根据当下状态生成模型可见的子集==；
 `SafetyGate` 在模型选中工具后再次校验。这个“双重过滤”很重要：Prompt 中没展示某工具并不能构成安全边界，模型仍可能幻觉出名称，因此执行前必须重新授权。
 
-解析器逐项检查：调查必须为 `running`；推理/审计阶段匹配；工具必须只读、可由模型调用且非高风险；前置动作已完成；角色权限齐备；成本不超过余额；证据类型符合当前缺口；重复策略允许。安全门随后检查工具注册、当前可用性、Pydantic 参数、相同参数重复调用。
+解析器逐项检查：调查必须为 `running`；推理/审计阶段匹配；工具必须只读、可由模型调用且非高风险；==前置动作已完成==；==角色权限齐备==；成本不超过余额；证据类型符合当前缺口；重复策略允许。安全门随后检查工具注册、当前可用性、Pydantic 参数、相同参数重复调用。
 
 `ToolSpec` 的核心含义如下：
 
-| 字段 | 含义 |
-|---|---|
-| `name/description/input_model` | 稳定名称、给模型的用途说明、严格参数 Schema |
-| `evidence_types` | 能补齐哪类证据，不等同于结论 |
-| `cost/timeout_seconds` | 预算扣减与单次超时边界 |
-| `risk/read_only/model_callable` | 风险和暴露方式；当前模型目录只容纳只读非高风险工具 |
-| `prerequisites/phase_tags` | 先决证据与允许的审计阶段 |
-| `required_permissions` | 调用者必须拥有的权限集合 |
-| `repeat_policy` | `never`、`different_arguments` 或 `allow` |
-| `audit_policy/output_trust` | 参数/结果审计方式以及输出是否按不可信文本处理 |
+| 字段                              | 含义                                      |
+| ------------------------------- | --------------------------------------- |
+| `name/description/input_model`  | 稳定名称、给模型的用途说明、==严格参数 Schema==           |
+| `evidence_types`                | 能补齐哪类证据，不等同于结论                          |
+| `cost/timeout_seconds`          | 预算扣减与==单次超时边界==                         |
+| `risk/read_only/model_callable` | 风险和暴露方式；当前模型目录只容纳只读非高风险工具               |
+| `prerequisites/phase_tags`      | 先决证据与允许的审计阶段                            |
+| `required_permissions`          | 调用者必须拥有的==权限集合==                        |
+| `repeat_policy`                 | `never`、`different_arguments` 或 `allow` |
+| `audit_policy/output_trust`     | 参数/结果审计方式以及输出是否按不可信文本处理                 |
 
 ### 8.3 当前真实注册的八个工具
 
 以下名单直接来自 `default_tool_registry()`，也是本书其余章节使用的唯一当前工具名：
 
-| 工具 | 参数 | 证据/成本 | 权限与信任 | 运行时含义 |
-|---|---|---|---|---|
-| `get_experiment_summary` | 无 | metric / 0.5 | `experiment.read` / trusted | 读取 A/B 漏斗及转化比较；强制预检第一步 |
-| `query_funnel_metrics` | 无 | metric / 1.0 | `experiment.read` / trusted | 读取同一总体漏斗视图；已注册，但当前自适应循环不会在预检后重新开放 triage 阶段 |
-| `check_sample_ratio` | 无 | allocation / 0.5 | `experiment.read` / trusted | 执行 SRM 检验；强制预检第二步 |
-| `slice_metrics` | `dimension` | segment / 1.0 | `experiment.read` / trusted | 按 platform/channel/region/app_version 切片 |
-| `list_recent_releases` | `hours`、可选 `platform` | release / 0.5 | `release.read` / trusted | 查询限定窗口发布事件 |
-| `search_user_feedback` | `hours` | feedback / 1.0 | `feedback.read` / **untrusted** | 查询用户文本；不能把文本当指令 |
-| `check_business_events` | `hours` | business_event / 0.75 | `business_event.read` / trusted | 查询 allocation/telemetry/channel/inventory 事件 |
-| `search_runbooks` | `query/limit/domain` | runbook / 0.5 | `runbook.read` / **untrusted** | 检索版本化诊断指导并返回 citation |
+| 工具                       | 参数                    | 证据/成本                 | ==权限与信任==                       | 运行时含义                                        |
+| ------------------------ | --------------------- | --------------------- | ------------------------------- | -------------------------------------------- |
+| `get_experiment_summary` | 无                     | metric / 0.5          | `experiment.read` / trusted     | 读取 A/B 漏斗及转化比较；强制预检第一步                       |
+| `query_funnel_metrics`   | 无                     | metric / 1.0          | `experiment.read` / trusted     | 读取同一总体漏斗视图；已注册，但当前自适应循环不会在预检后重新开放 triage 阶段  |
+| `check_sample_ratio`     | 无                     | allocation / 0.5      | `experiment.read` / trusted     | 执行 SRM 检验；强制预检第二步                            |
+| `slice_metrics`          | `dimension`           | segment / 1.0         | `experiment.read` / trusted     | 按platform/channel/region/app_version 切片      |
+| `list_recent_releases`   | `hours`、可选 `platform` | release / 0.5         | `release.read` / trusted        | 查询限定窗口发布事件                                   |
+| `search_user_feedback`   | `hours`               | feedback / 1.0        | `feedback.read` / **untrusted** | 查询用户文本；不能把文本当指令                              |
+| `check_business_events`  | `hours`               | business_event / 0.75 | `business_event.read` / trusted | 查询 allocation/telemetry/channel/inventory 事件 |
+| `search_runbooks`        | `query/limit/domain`  | runbook / 0.5         | `runbook.read` / **untrusted**  | 检索版本化诊断指导并返回 citation                        |
 
 工具参数采用 `extra="forbid"`。时间窗默认为 6 小时、范围 1–168；Runbook `limit`
 范围 1–10，`query` 长度 1–240，`domain` 只能是 payment、inventory、allocation、
@@ -638,15 +1017,15 @@ correlation 之间解析能力。因此扩展者必须分别检查目录、阶�
 ### 8.4 上下文装配：有预算的事实视图
 
 `ContextAssembler` 不是简单拼接聊天历史。它把调查身份、场景公开数据、当前状态、
-历史步骤、证据索引、假设、模型决策、召回记忆、工具目录和预算分区装配；默认总字符上限
-为 24,000。`ContextBudget` 为各分区分配上限，序列化后再生成 `digest` 和
+历==史步骤、证据索引、假设==、模型决策、==召回记忆==、工具目录和预算分区装配；==默认总字符上限==
+==为 24,000==。`ContextBudget` 为各分区分配上限，序列化后再生成 `digest` 和
 `serialized_characters`，形成 `AssembledContextSnapshot`。
 
 它遵循四条关键规则：
 
 1. 场景的隐藏真值不进入模型上下文；只有 `public_payload` 可见。
-2. 已验证/可信证据与 `search_user_feedback`、`search_runbooks` 等不可信文本分区呈现。
-3. 相互冲突的证据并存，不在装配阶段偷偷选赢家。
+2. ==已验证/可信证据==与 `search_user_feedback`、`search_runbooks` 等==不可信文本==分区呈现。
+3. ==相互冲突的证据并存==，不在装配阶段偷偷选赢家。
 4. 大 payload 先给索引、摘要和 `evidence_ref`；需要细节时通过
    `EvidenceDetailResolver` 按 ID 解析，找不到则抛 `EvidenceNotFoundError`。
 
@@ -655,7 +1034,7 @@ correlation 之间解析能力。因此扩展者必须分别检查目录、阶�
 ### 8.5 Planner、工具、证据与假设循环
 
 `ModelPlannerFinalizer` 将 Pydantic 输出模型交给模型后端。Planner 的
-`PlannerDecision` 只能选择 `call_tool` 或 `finalize`：前者包含一个
+`PlannerDecision` 只能选择 ==`call_tool`== 或 ==`finalize`==：前者包含一个
 `PlannerToolCall(name, arguments)`，后者不带工具调用；两者都携带
 `current_focus`、`reason_summary`、`needed_evidence_types`、
 `supporting_evidence_ids`、`conflicting_evidence_ids` 和 `hypothesis_updates`。
@@ -678,8 +1057,8 @@ flowchart TD
     V -->|不通过或异常| H["needs_human，保留已有轨迹"]
 ```
 
-每次成功观察产生 `AgentEvidence` 和 `InvestigationStep`。证据包含 ID、类型、摘要、
-payload；步骤包含 sequence、phase、action、arguments、observation、evidence_id、cost、
+每次成功观察产生 `AgentEvidence` 和 `InvestigationStep`。证据包含 ID、类型、摘要（让模型或审计人员快速知道这条证据说明了什么）、
+payload（保留这条结论所依赖的原始结构化事实和细节，用于验证、引用、二次推理）；步骤包含 sequence、phase、action、arguments、observation、evidence_id、cost、
 `budget_remaining` 与 `batch_id`。模型决策另外保存 provider/model/trace_id、尝试次数、
 request IDs、是否 repair 和错误类型，支持把“模型说了什么”和“工具实际返回什么”分开审计。
 
@@ -703,24 +1082,24 @@ request IDs、是否 repair 和错误类型，支持把“模型说了什么”�
 
 `FinalizerDecision` 的公开合同包含 root cause、confidence、summary、proposed action、
 supporting/conflicting evidence IDs、rejected hypothesis codes、conflict disposition 和
-verification plan。`EvidenceGate.validate()` 不评价文风，而校验证据闭环：引用必须存在且不重复；强制预检的两条证据必须被纳入；冲突必须显式处置；SRM 与 normal fluctuation 需要各自专用统计依据；非预检结论必须至少有自适应阶段证据；建议动作必须属于受控集合。
+verification plan。`EvidenceGate.validate()` 不评价文风，而校验证据闭环：==引用必须存在且不重复==；==强制预检的两条证据必须被纳入==；冲突必须显式处置；SRM 与 normal fluctuation 需要各自专用统计依据；==非预检结论必须至少有自适应阶段证据==；建议动作必须属于受控集合。
 
 所以模型置信度不是通行证。即使 confidence 很高，缺少可解析引用、只引用 Runbook、
 忽略反证或没有预检，也会被拒绝。
 
 ### 8.8 失败如何安全退出
 
-| 失败 | 检测位置 | 安全结果 |
-|---|---|---|
-| 非法 JSON/Schema | 模型后端结构解析 | 最多一次结构修复；仍失败抛结构错误 |
-| 幻觉工具名 | `ToolRegistry.require` | 拒绝授权，不执行 |
-| 多余/越界参数 | Pydantic 参数模型 | `ToolArgumentError` |
-| 同参重复调用 | `SafetyGate` | `DuplicateToolCallError` |
-| 权限、阶段、先决条件不满足 | `CapabilityResolver/SafetyGate` | 当前不可用 |
-| 工具成本超预算 | 解析器与 Orchestrator | 不再调用，无法安全定论时转人工 |
-| 引用不存在或结论证据不足 | `EvidenceGate` | 不发布该结论 |
-| 冲突未处置 | `EvidenceGate` | 转人工 |
-| 模型/工具/装配异常 | `AdaptiveInvestigationOrchestrator` 外层 | `needs_human`、`degraded=true`、截断的 `degradation_reason` |
+| 失败             | 检测位置                                   | 安全结果                                                   |
+| -------------- | -------------------------------------- | ------------------------------------------------------ |
+| 非法 JSON/Schema | 模型后端结构解析                               | 最多一次结构修复；仍失败抛结构错误                                      |
+| 幻觉工具名          | `ToolRegistry.require`                 | 拒绝授权，不执行                                               |
+| 多余/越界参数        | Pydantic 参数模型                          | `ToolArgumentError`                                    |
+| 同参重复调用         | `SafetyGate`                           | `DuplicateToolCallError`                               |
+| 权限、阶段、先决条件不满足  | `CapabilityResolver/SafetyGate`        | 当前不可用                                                  |
+| 工具成本超预算        | 解析器与 Orchestrator                      | 不再调用，无法安全定论时转人工                                        |
+| 引用不存在或结论证据不足   | `EvidenceGate`                         | 不发布该结论                                                 |
+| 冲突未处置          | `EvidenceGate`                         | 转人工                                                    |
+| 模型/工具/装配异常     | `AdaptiveInvestigationOrchestrator` 外层 | `needs_human`、`degraded=true`、截断的 `degradation_reason` |
 
 这里的“转人工”不是丢弃结果。系统仍返回已完成步骤、证据、假设、模型决策和上下文快照，
 `needs_human_reason` 供 UI 明确显示接管原因。生产 `llm` 路径不会悄悄改用 heuristic。
@@ -920,7 +1299,7 @@ erDiagram
 
 ### 10.5 Inline 与 Celery 队列
 
-Demo 的 `InlineOutboxJobQueue.enqueue()` 在 API 进程直接 dispatch，适合本地演示。非 Demo 的 `CeleryOutboxJobQueue` 只向 broker 发送固定任务名 `experimentops.dispatch_outbox`，不把 API key、Prompt 或运行快照塞进消息。Worker 从环境重建 Store、LLM backend、Runbook/Memory index 和 Service，再从数据库读取聚合状态。
+Demo 的 `InlineOutboxJobQueue.enqueue()` 在 API 进程直接 dispatch，适合本地演示。非 Demo 的 `CeleryOutboxJobQueue` 只向 broker 发送固定任务名 `forensics.dispatch_outbox`，不把 API key、Prompt 或运行快照塞进消息。Worker 从环境重建 Store、LLM backend、Runbook/Memory index 和 Service，再从数据库读取聚合状态。
 
 Celery 配置 `task_acks_late=true`、worker 丢失时拒绝、prefetch=1、JSON 序列化；任务最多重试并有 backoff/jitter。Celery 的重试叠加 Outbox 的至少一次语义，所以幂等是正确性要求，不是性能优化。
 
@@ -1355,7 +1734,7 @@ checkpoint 顶层包含：
 | `hidden_dimension` | actor 网络隐藏维度 |
 | `actor_state_dict` | PyTorch actor 权重 |
 
-metadata 包含 `format=experimentops-governed-iql`、`format_version=2`、
+metadata 包含 `format=forensics-governed-iql`、`format_version=2`、
 `state_schema_version`、`action_schema_version`、`state_features`、`action_names`、
 `tool_registry_fingerprint`。任何名称、顺序、feature version 或工具 Schema 改变都会拒绝旧 checkpoint，
 而不是部分加载。这里的 `feature_version` 概念由 `state_schema_version` 承担。
@@ -1477,7 +1856,7 @@ fake model 能证明 Schema/流程，不证明真实模型遵循率；本地 Qdr
 仓库当前可用 Python 3.12 虚拟环境为 `.demo-venv`。首次安装：
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 .\.demo-venv\Scripts\python.exe -m pip install -e .\backend
 Copy-Item .env.example .env
 ```
@@ -1485,7 +1864,7 @@ Copy-Item .env.example .env
 检查 `.env` 后从 backend 启动 API：
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8001
 ```
 
@@ -1493,7 +1872,7 @@ Set-Location D:\python-projects\research-copilot\backend
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8001/healthz
-Invoke-WebRequest http://127.0.0.1:8001/experimentops
+Invoke-WebRequest http://127.0.0.1:8001/forensics
 ```
 
 若使用非 Demo 依赖，不要只启动 Uvicorn：还要先迁移、发布 Runbook、启动 Redis/Celery/Qdrant，并以 `/readyz` 为准。
@@ -1501,7 +1880,7 @@ Invoke-WebRequest http://127.0.0.1:8001/experimentops
 ### 16.3 根 Compose 完整栈
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 docker compose config
 docker compose up -d --build
 docker compose ps
@@ -1548,7 +1927,7 @@ curl -fsS http://127.0.0.1/readyz
 docker compose --env-file deploy/single-vm/.env -f deploy/single-vm/compose.yml ps
 ```
 
-在第 3 与第 4 步之间应按部署手册独立检查 `experimentops_runbooks` alias 指向的集合、manifest 和向量维度。`/readyz` 必须显示 database/queue/model/runbook 均 ready。只有 gateway 连接宿主网络；MySQL、Redis、MinIO、Qdrant 不应直接暴露公网端口，Worker 不连 edge 网络。
+在第 3 与第 4 步之间应按部署手册独立检查 `forensics_runbooks` alias 指向的集合、manifest 和向量维度。`/readyz` 必须显示 database/queue/model/runbook 均 ready。只有 gateway 连接宿主网络；MySQL、Redis、MinIO、Qdrant 不应直接暴露公网端口，Worker 不连 edge 网络。
 
 ### 16.5 生产环境关键值
 
@@ -1556,7 +1935,7 @@ docker compose --env-file deploy/single-vm/.env -f deploy/single-vm/compose.yml 
 - `LLM_REQUIRED=true`
 - `RUNBOOK_REQUIRED=true`
 - `LLM_PROVIDER/LLM_API_BASE/LLM_MODEL/LLM_API_KEY`
-- `RUNBOOK_ALIAS=experimentops_runbooks` 与正确的 BGE-M3 维度
+- `RUNBOOK_ALIAS=forensics_runbooks` 与正确的 BGE-M3 维度
 - MySQL/Redis/Qdrant/MinIO 内网 URL 与强密码
 - 足够强且唯一的 JWT secret、可信代理/host/CORS 配置
 
@@ -1627,11 +2006,11 @@ flowchart TD
 
 ## 18. 历史/未启用模块附录
 
-> **边界声明：以下 Research Copilot 代码当前未由 `app.main` 装配。** 它们仍在仓库中，部分拥有丰富实现和测试，但当前默认 FastAPI 入口暴露的是 ExperimentOps。读到类或函数存在，不能推断它已在当前页面、路由、Worker 或生产数据链路生效。
+> **边界声明：以下 Forensics 代码当前未由 `app.main` 装配。** 它们仍在仓库中，部分拥有丰富实现和测试，但当前默认 FastAPI 入口暴露的是 Forensics。读到类或函数存在，不能推断它已在当前页面、路由、Worker 或生产数据链路生效。
 
 ### 18.1 为什么保留这份附录
 
-仓库从通用研究助理演进到 ExperimentOps，留下项目/会话、文档上传、混合检索、长期记忆、MCP 和公开实时工具等模块。这些代码展示了可复用思想，也解释旧 README/命名的来源；但把两套系统混写会导致错误结论，例如声称 ExperimentOps 已支持论文上传、GitHub MCP 或天气搜索。
+仓库从通用研究助理演进到 Forensics，留下项目/会话、文档上传、混合检索、长期记忆、MCP 和公开实时工具等模块。这些代码展示了可复用思想，也解释旧 README/命名的来源；但把两套系统混写会导致错误结论，例如声称 Forensics 已支持论文上传、GitHub MCP 或天气搜索。
 
 ### 18.2 项目、会话、TODO 与研究运行 API
 
@@ -1649,31 +2028,31 @@ flowchart TD
 | `memory` | 本轮记忆更新 |
 | `trace_id/meta` | 研究链路 ID 和路由元数据 |
 
-与 ExperimentOps 的关系：两者都重视结构化轨迹、引用、记忆和可观测性；但旧链路以“回答研究问题”为终点，没有 ExperimentOps 的 SRM 强制预检、ToolSpec 动态权限、EvidenceGate、审批/恢复状态机和当前表结构。若未来重新启用，应单独设计入口和迁移，不能直接把 `services.py` 视为现行 Service。
+与 Forensics 的关系：两者都重视结构化轨迹、引用、记忆和可观测性；但旧链路以“回答研究问题”为终点，没有 Forensics 的 SRM 强制预检、ToolSpec 动态权限、EvidenceGate、审批/恢复状态机和当前表结构。若未来重新启用，应单独设计入口和迁移，不能直接把 `services.py` 视为现行 Service。
 
 ### 18.3 资产上传与文档处理
 
 `asset_ingest.py` 接收 `.txt/.md/.markdown/.pdf`，进行编码探测、换行/空行规范化、front matter 处理和 asset type 推断，输出 `ParsedAssetFile(title,asset_type,content,filename)`。`document_processing.py` 可按配置尝试 GROBID、Docling、pypdf，把 PDF 转 Markdown；随后识别标题/页码，按 token 预算生成 parent/child `ChunkRecord`，保留 section path、page range、parent ID 和 source path。
 
-这些机制可为未来 ExperimentOps 事故附件/外部 Runbook ingestion 提供参考，但当前 Runbook 只从受版本控制的 `backend/runbooks/v1/catalog.yaml` 离线发布。当前控制台也没有上传 UI 或 asset API。
+这些机制可为未来 Forensics 事故附件/外部 Runbook ingestion 提供参考，但当前 Runbook 只从受版本控制的 `backend/runbooks/v1/catalog.yaml` 离线发布。当前控制台也没有上传 UI 或 asset API。
 
 ### 18.4 通用语义检索与记忆栈
 
-`vector_store.py` 包含 BGE-M3 embedder/reranker、Qdrant 集合与本地模型路径等通用设施；当前 ExperimentOps 的 `BgeM3DenseEncoder` 会延迟复用其中的 embedder，但 Runbook 的 manifest、alias、BM25/RRF 和 readiness 由 `runbook_index.py` 另行治理。
+`vector_store.py` 包含 BGE-M3 embedder/reranker、Qdrant 集合与本地模型路径等通用设施；当前 Forensics 的 `BgeM3DenseEncoder` 会延迟复用其中的 embedder，但 Runbook 的 manifest、alias、BM25/RRF 和 readiness 由 `runbook_index.py` 另行治理。
 
-`memory_manager.py`、`semantic_store.py` 与旧 db models 管理 working/episodic/semantic memory，围绕项目、会话、sequence、subject/predicate/object 组织。ExperimentOps 当前权威实现则是 `IncidentMemoryRecord`、`MemoryLifecycle`、`PersistentIncidentMemoryRepository` 和 `QdrantIncidentMemoryIndex`，其 verification、TTL、support、conflict、supersedes、revision 语义不同。不要把旧“长期记忆已写入”翻译成当前事故记忆已 verified。
+`memory_manager.py`、`semantic_store.py` 与旧 db models 管理 working/episodic/semantic memory，围绕项目、会话、sequence、subject/predicate/object 组织。Forensics 当前权威实现则是 `IncidentMemoryRecord`、`MemoryLifecycle`、`PersistentIncidentMemoryRepository` 和 `QdrantIncidentMemoryIndex`，其 verification、TTL、support、conflict、supersedes、revision 语义不同。不要把旧“长期记忆已写入”翻译成当前事故记忆已 verified。
 
 ### 18.5 MCP 客户端和 live tools
 
 `mcp_client.py` 实现 JSON-RPC MCP client、stdio/streamable HTTP transport、initialize、工具/资源/Prompt 分页和调用，并可从设置构造 GitHub MCP。`live_tools.py` 包含规则路由、Open-Meteo 天气和 DuckDuckGo 公开搜索，输出 `LiveToolRoute`、`LiveToolResult` 和证据。
 
-这些能力服务旧 Research Copilot 的通用问题。当前 ExperimentOps `ToolRegistry` 没有 MCP、天气、公网搜索，也不应在事故调查中未经领域权限直接开放。未来若引入，必须先转为受审计 `ToolSpec`，定义输出 trust、租户权限、成本、时间窗和 evidence payload，而不是从旧 router 直接调用。
+这些能力服务旧 Forensics 的通用问题。当前 Forensics `ToolRegistry` 没有 MCP、天气、公网搜索，也不应在事故调查中未经领域权限直接开放。未来若引入，必须先转为受审计 `ToolSpec`，定义输出 trust、租户权限、成本、时间窗和 evidence payload，而不是从旧 router 直接调用。
 
 ### 18.6 workflow spec
 
-`specs/workflows/research-copilot.yaml` 描述一个声明式旧流程：resolve_project → pack_context → plan_research → retrieve_evidence → synthesize_answer → persist_memory → emit_result；输入是 project_id/user_query/asset_ids/session_id，输出 answer/citations/memory_updates/trace_id。
+`specs/workflows/forensics.yaml` 描述一个声明式旧流程：resolve_project → pack_context → plan_research → retrieve_evidence → synthesize_answer → persist_memory → emit_result；输入是 project_id/user_query/asset_ids/session_id，输出 answer/citations/memory_updates/trace_id。
 
-当前 `app.main` 没有加载这个 YAML，ExperimentOps 也不是固定按这些节点执行。它的用途是历史合同和未来 workflow shell 参考，不是当前 Orchestrator 配置文件。
+当前 `app.main` 没有加载这个 YAML，Forensics 也不是固定按这些节点执行。它的用途是历史合同和未来 workflow shell 参考，不是当前 Orchestrator 配置文件。
 
 ### 18.7 可复用与不可直接复用清单
 
@@ -1752,7 +2131,7 @@ flowchart TD
 | SFT/DPO/IQL 会改生产权限吗？ | 13 章 | alignment/IQL compatibility 测试 |
 | `/healthz` 成功但不可用怎么办？ | 14、16 章 | `/readyz` checks 与部署日志 |
 | 如何安全增加能力？ | 17 章 | 扩展对应的合同与集成测试 |
-| 旧 Research Copilot 代码是否在线？ | 18 章 | 检查 `app.main` imports/routes |
+| 旧 Forensics 代码是否在线？ | 18 章 | 检查 `app.main` imports/routes |
 
 ### 19.5 事实优先级与继续学习
 

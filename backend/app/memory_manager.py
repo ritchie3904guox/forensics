@@ -558,7 +558,7 @@ def llm_summarize_working_memories(
                 {
                     "role": "system",
                     "content": (
-                        "你是 Research Copilot 的长期记忆整理器。"
+                        "你是 Forensics 的长期记忆整理器。"
                         "你只能返回一个 JSON 对象，不要 Markdown，不要解释。"
                         "根据输入的 working memories，提炼值得长期保存的 episodic memory 和 semantic memory。"
                         "不要对每条候选执行 ADD/UPDATE/DELETE/NOOP 判断；只输出本批应新增保存的长期记忆。"

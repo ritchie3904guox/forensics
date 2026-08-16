@@ -24,13 +24,13 @@ class CeleryOutboxJobQueue:
     def enqueue(self) -> None:
         if self.celery_app is None:
             self.celery_app = build_celery_app(self.broker_url)
-        self.celery_app.send_task("experimentops.dispatch_outbox", args=(), kwargs={})
+        self.celery_app.send_task("forensics.dispatch_outbox", args=(), kwargs={})
 
 
 def build_celery_app(broker_url: str, result_backend: str | None = None):
     from celery import Celery
 
-    celery_app = Celery("experimentops", broker=broker_url, backend=result_backend)
+    celery_app = Celery("forensics", broker=broker_url, backend=result_backend)
     celery_app.conf.update(
         {
             "task_acks_late": True,
@@ -57,15 +57,15 @@ def register_outbox_task(
     llm_timeout_seconds: float = 20.0,
     llm_max_transport_retries: int = 2,
     qdrant_url: str = "http://qdrant:6333",
-    runbook_alias: str = "experimentops_runbooks",
+    runbook_alias: str = "forensics_runbooks",
     runbook_dense_model: str = "BAAI/bge-m3",
     runbook_dense_dimension: int = 1024,
-    memory_collection: str = "experimentops_memories",
+    memory_collection: str = "forensics_memories",
     memory_dense_model: str = "BAAI/bge-m3",
     memory_dense_dimension: int = 1024,
 ):
     @celery_app.task(
-        name="experimentops.dispatch_outbox",
+        name="forensics.dispatch_outbox",
         autoretry_for=(Exception,),
         retry_backoff=True,
         retry_jitter=True,

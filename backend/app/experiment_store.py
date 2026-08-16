@@ -105,6 +105,27 @@ class InvestigationRecord(ExperimentBase):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
 
+class InvestigationCheckpointRecord(ExperimentBase):
+    """Latest durable Planner runtime snapshot for one investigation."""
+
+    __tablename__ = "investigation_checkpoints"
+
+    investigation_id: Mapped[str] = mapped_column(
+        ForeignKey("investigations.id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(default=1, nullable=False)
+    schema_version: Mapped[int] = mapped_column(default=1, nullable=False)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False, index=True)
+    budget_remaining: Mapped[float] = mapped_column(Float, nullable=False)
+    step_sequence: Mapped[int] = mapped_column(default=0, nullable=False)
+    model_decision_sequence: Mapped[int] = mapped_column(default=0, nullable=False)
+    resume_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
 class EvidenceRecord(ExperimentBase):
     __tablename__ = "investigation_evidence"
 
@@ -367,6 +388,7 @@ class ExperimentStore:
                 InvestigationFeedbackRecord,
                 IdempotencyRecord,
                 OutboxEventRecord,
+                InvestigationCheckpointRecord,
                 InvestigationRecord,
                 AlertRecord,
                 ExperimentMetricWindowRecord,

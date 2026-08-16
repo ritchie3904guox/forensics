@@ -5,7 +5,7 @@ from statistics import mean, pstdev
 
 import pytest
 
-os.environ["DATABASE_URL"] = "sqlite:////tmp/research_copilot_test.db"
+os.environ["DATABASE_URL"] = "sqlite:////tmp/forensics_test.db"
 os.environ["VECTOR_STORE_PROVIDER"] = "stub"
 os.environ["EMBEDDING_PROVIDER"] = "stub"
 os.environ["LLM_PROVIDER"] = "stub"

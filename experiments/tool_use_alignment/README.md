@@ -1,4 +1,4 @@
-# ExperimentOps adaptive-agent SFT + DPO data
+# Forensics adaptive-agent SFT + DPO data
 
 This optional experiment produces deterministic synthetic alignment records for the production adaptive-agent protocol. Planner completions validate with the runtime `PlannerDecision` model, and Finalizer completions validate with the runtime `FinalizerDecision` model.
 

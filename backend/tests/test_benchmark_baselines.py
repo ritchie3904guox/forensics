@@ -8,9 +8,9 @@ from app.tool_registry import (
     InvestigationAuditPhase,
     default_tool_registry,
 )
-from benchmarks.experimentops.baselines.checklist_policy import ChecklistPolicy
-from benchmarks.experimentops.baselines.heuristic_policy import HeuristicPolicy
-from benchmarks.experimentops.baselines.random_policy import RandomValidPolicy
+from benchmarks.forensics.baselines.checklist_policy import ChecklistPolicy
+from benchmarks.forensics.baselines.heuristic_policy import HeuristicPolicy
+from benchmarks.forensics.baselines.random_policy import RandomValidPolicy
 
 
 def _state() -> AgentState:

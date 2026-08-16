@@ -87,7 +87,7 @@ def test_operations_scripts_prefer_persistent_config_and_avoid_volume_deletion()
     }
 
     assert scripts
-    assert all("/etc/experimentops/single-vm.env" in content for content in scripts.values())
+    assert all("/etc/forensics/single-vm.env" in content for content in scripts.values())
     assert "gateway nginx -t" in scripts["deploy.sh"]
     assert "MODEL_DIR" in scripts["deploy.sh"]
     deploy_order = [
@@ -98,7 +98,7 @@ def test_operations_scripts_prefer_persistent_config_and_avoid_volume_deletion()
         scripts["deploy.sh"].index("up -d runtime-api worker gateway"),
     ]
     assert deploy_order == sorted(deploy_order)
-    assert "/var/backups/experimentops" in scripts["backup-mysql.sh"]
+    assert "/var/backups/forensics" in scripts["backup-mysql.sh"]
     assert "down -v" not in "\n".join(scripts.values())
     assert "--single-transaction" in scripts["backup-mysql.sh"]
     assert "gzip -9" in scripts["backup-mysql.sh"]
@@ -125,8 +125,8 @@ def test_host_check_and_runbook_cover_access_and_end_to_end_acceptance() -> None
     positions = [runbook.index(section) for section in ordered_sections]
 
     assert positions == sorted(positions)
-    assert "/etc/experimentops/single-vm.env" in runbook
-    assert "/opt/experimentops/shared/models" in runbook
-    assert "/var/backups/experimentops" in runbook
+    assert "/etc/forensics/single-vm.env" in runbook
+    assert "/opt/forensics/shared/models" in runbook
+    assert "/var/backups/forensics" in runbook
     assert "action_executed" in runbook
     assert "recovery_verified" in runbook

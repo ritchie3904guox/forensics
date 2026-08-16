@@ -1,4 +1,4 @@
-# ExperimentOps 单宿主机 + 单 Linux VM 部署方案
+# Forensics 单宿主机 + 单 Linux VM 部署方案
 
 本文是可执行 Runbook：Windows 宿主机负责版本冻结、打包和最终访问；隔离 Linux VM 运行 Nginx、FastAPI、Celery、MySQL、Redis、MinIO 和 Qdrant。所有命令都以仓库当前的 `deploy/single-vm/compose.yml` 为准。
 
@@ -22,8 +22,8 @@
 - MySQL、Redis、MinIO、Qdrant 只连接内部 `backend` 网络；
 - Worker 不连接 `edge` 网络；
 - API/Worker 可通过独立 `egress` 网络访问 LLM；
-- 密钥位于 `/etc/experimentops/single-vm.env`，权限 600；
-- 模型缓存位于 `/opt/experimentops/shared/models`，不随 release 删除；
+- 密钥位于 `/etc/forensics/single-vm.env`，权限 600；
+- 模型缓存位于 `/opt/forensics/shared/models`，不随 release 删除；
 - Compose volumes 保存数据库和对象/向量数据。
 
 ## 2. 拓扑
@@ -55,7 +55,7 @@ Linux VM: Nginx (edge + backend)
 | Windows host-only adapter | `192.168.56.1/24` |
 | Linux VM | `192.168.56.10/24` |
 | Gateway | `192.168.56.10:80` |
-| 名称 | `experimentops.local` |
+| 名称 | `forensics.local` |
 
 VM 可以再配置 NAT 网卡用于下载镜像、模型和访问 LLM。Host-only 网卡只承载宿主访问。不要把 Docker backend bridge 直接桥接到宿主网络。
 
@@ -90,12 +90,12 @@ curl -I https://api.deepseek.com
 建议目录：
 
 ```text
-/opt/experimentops/releases/<commit>/   不可变发布目录
-/opt/experimentops/current              指向当前 release 的软链接
-/opt/experimentops/shared/models        模型缓存
-/etc/experimentops/single-vm.env        持久密钥配置
-/var/backups/experimentops              备份与恢复证据
-/var/log/experimentops-deploy           部署证据（不得含密钥）
+/opt/forensics/releases/<commit>/   不可变发布目录
+/opt/forensics/current              指向当前 release 的软链接
+/opt/forensics/shared/models        模型缓存
+/etc/forensics/single-vm.env        持久密钥配置
+/var/backups/forensics              备份与恢复证据
+/var/log/forensics-deploy           部署证据（不得含密钥）
 ```
 
 Compose volumes：`mysql_data`、`redis_data`、`minio_data`、`qdrant_data`。发布和回滚不得执行 `docker compose down -v`。
@@ -112,9 +112,9 @@ LLM-first 关键值：
 | `LLM_REQUIRED` | `true` |
 | `LLM_API_KEY` | 真实 secret |
 | `RUNBOOK_REQUIRED` | `true` |
-| `RUNBOOK_ALIAS` | `experimentops_runbooks` |
+| `RUNBOOK_ALIAS` | `forensics_runbooks` |
 | `QDRANT_URL` | Compose 内固定 `http://qdrant:6333` |
-| `MODEL_DIR` | `/opt/experimentops/shared/models` |
+| `MODEL_DIR` | `/opt/forensics/shared/models` |
 
 MySQL 和 Redis URL 中的密码需要 URL encode。可在本地执行：
 
@@ -158,7 +158,7 @@ python3 -c 'import urllib.parse,getpass; print(urllib.parse.quote(getpass.getpas
 在 Windows PowerShell：
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 git status --short
 git branch --show-current
 git rev-parse HEAD
@@ -170,7 +170,7 @@ git log -1 --oneline
 运行仓库验收：
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\backend
+Set-Location D:\python-projects\forensics\backend
 ..\.demo-venv\Scripts\python.exe -m pytest -q
 ..\.demo-venv\Scripts\python.exe -m compileall app
 Set-Location ..
@@ -184,12 +184,12 @@ git diff --check
 生成不含 `.git` 和本地目录的版本包：
 
 ```powershell
-Set-Location D:\python-projects\research-copilot
+Set-Location D:\python-projects\forensics
 $ReleaseCommit = git rev-parse HEAD
-$ArtifactDir = 'D:\release-artifacts\experimentops'
+$ArtifactDir = 'D:\release-artifacts\forensics'
 New-Item -ItemType Directory -Force -Path $ArtifactDir | Out-Null
-$Archive = Join-Path $ArtifactDir "experimentops-$ReleaseCommit.tar"
-git archive --format=tar --prefix="experimentops-$ReleaseCommit/" -o $Archive $ReleaseCommit
+$Archive = Join-Path $ArtifactDir "forensics-$ReleaseCommit.tar"
+git archive --format=tar --prefix="forensics-$ReleaseCommit/" -o $Archive $ReleaseCommit
 Get-FileHash -Algorithm SHA256 $Archive | Format-List
 Get-FileHash -Algorithm SHA256 $Archive | ForEach-Object {
   "$($_.Hash.ToLower())  $(Split-Path -Leaf $Archive)"
@@ -217,7 +217,7 @@ ip route
 Netplan 示例（接口名需按实际修改）：
 
 ```bash
-sudo tee /etc/netplan/60-experimentops.yaml >/dev/null <<'YAML'
+sudo tee /etc/netplan/60-forensics.yaml >/dev/null <<'YAML'
 network:
   version: 2
   ethernets:
@@ -226,7 +226,7 @@ network:
     enp0s8:
       addresses: [192.168.56.10/24]
 YAML
-sudo chmod 600 /etc/netplan/60-experimentops.yaml
+sudo chmod 600 /etc/netplan/60-forensics.yaml
 sudo netplan try
 ip -brief address
 ```
@@ -260,14 +260,14 @@ VM 内：
 
 ```bash
 cd /tmp
-sha256sum -c experimentops-*.tar.sha256
-release_commit="$(basename experimentops-*.tar .tar | sed 's/^experimentops-//')"
-sudo mkdir -p "/opt/experimentops/releases/$release_commit"
-sudo tar -xf "experimentops-$release_commit.tar" \
-  -C "/opt/experimentops/releases/$release_commit" --strip-components=1
-sudo chown -R root:root "/opt/experimentops/releases/$release_commit"
-sudo ln -sfn "/opt/experimentops/releases/$release_commit" /opt/experimentops/current
-readlink -f /opt/experimentops/current
+sha256sum -c forensics-*.tar.sha256
+release_commit="$(basename forensics-*.tar .tar | sed 's/^forensics-//')"
+sudo mkdir -p "/opt/forensics/releases/$release_commit"
+sudo tar -xf "forensics-$release_commit.tar" \
+  -C "/opt/forensics/releases/$release_commit" --strip-components=1
+sudo chown -R root:root "/opt/forensics/releases/$release_commit"
+sudo ln -sfn "/opt/forensics/releases/$release_commit" /opt/forensics/current
+readlink -f /opt/forensics/current
 ```
 
 保留 tar 与 sha256 到发布证据目录或制品库，确认后再清理 `/tmp`。
@@ -303,12 +303,12 @@ docker run --rm hello-world
 ### 9.7 配置生产密钥和 LLM-first 环境
 
 ```bash
-sudo install -d -m 0750 -o root -g docker /etc/experimentops
-sudo install -d -m 0755 /opt/experimentops/shared/models
-sudo cp /opt/experimentops/current/deploy/single-vm/env.example \
-  /etc/experimentops/single-vm.env
-sudo chmod 600 /etc/experimentops/single-vm.env
-sudoedit /etc/experimentops/single-vm.env
+sudo install -d -m 0750 -o root -g docker /etc/forensics
+sudo install -d -m 0755 /opt/forensics/shared/models
+sudo cp /opt/forensics/current/deploy/single-vm/env.example \
+  /etc/forensics/single-vm.env
+sudo chmod 600 /etc/forensics/single-vm.env
+sudoedit /etc/forensics/single-vm.env
 ```
 
 必须修改并核对：
@@ -331,23 +331,23 @@ MINIO_ROOT_USER=<随机非默认用户名>
 MINIO_ROOT_PASSWORD=<随机值>
 
 RUNBOOK_REQUIRED=true
-RUNBOOK_ALIAS=experimentops_runbooks
+RUNBOOK_ALIAS=forensics_runbooks
 RUNBOOK_DENSE_MODEL=BAAI/bge-m3
 RUNBOOK_DENSE_DIMENSION=1024
 LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-chat
 LLM_API_BASE=https://api.deepseek.com
 LLM_API_KEY=<真实DeepSeek密钥>
-MODEL_DIR=/opt/experimentops/shared/models
+MODEL_DIR=/opt/forensics/shared/models
 ```
 
 检查占位符、权限和关键开关：
 
 ```bash
-sudo grep -n 'CHANGE_ME' /etc/experimentops/single-vm.env && exit 1 || true
-sudo stat -c '%a %U %G %n' /etc/experimentops/single-vm.env
+sudo grep -n 'CHANGE_ME' /etc/forensics/single-vm.env && exit 1 || true
+sudo stat -c '%a %U %G %n' /etc/forensics/single-vm.env
 sudo awk -F= '/^(DEMO_MODE|AGENT_POLICY|LLM_REQUIRED|RUNBOOK_REQUIRED|RUNBOOK_ALIAS|MODEL_DIR)=/{print}' \
-  /etc/experimentops/single-vm.env
+  /etc/forensics/single-vm.env
 ```
 
 不要输出 `LLM_API_KEY` 或密码。
@@ -357,9 +357,9 @@ sudo awk -F= '/^(DEMO_MODE|AGENT_POLICY|LLM_REQUIRED|RUNBOOK_REQUIRED|RUNBOOK_AL
 为后续命令定义固定变量：
 
 ```bash
-cd /opt/experimentops/current
-export ENV_FILE=/etc/experimentops/single-vm.env
-export COMPOSE_FILE=/opt/experimentops/current/deploy/single-vm/compose.yml
+cd /opt/forensics/current
+export ENV_FILE=/etc/forensics/single-vm.env
+export COMPOSE_FILE=/opt/forensics/current/deploy/single-vm/compose.yml
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" config --quiet
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
   run --rm --no-deps gateway nginx -t
@@ -409,14 +409,14 @@ docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" logs migrate
 ### 9.11 离线构建 Runbook 索引
 
 ```bash
-sudo install -d -m 0750 -o "$USER" -g "$USER" /var/log/experimentops-deploy
+sudo install -d -m 0750 -o "$USER" -g "$USER" /var/log/forensics-deploy
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
   run --rm --no-deps runtime-api \
   python -m app.commands.index_runbooks \
   --source /app/runbooks \
   --qdrant-url http://qdrant:6333 \
-  --alias experimentops_runbooks \
-  | tee /var/log/experimentops-deploy/runbook-index.json
+  --alias forensics_runbooks \
+  | tee /var/log/forensics-deploy/runbook-index.json
 ```
 
 预期输出是单行 JSON，包含 `changed`、`collection_name`、`manifest_hash`、`document_count` 和 `chunk_count`。首次运行可能下载 BGE-M3。磁盘或下载失败不会切换当前 alias。
@@ -430,8 +430,8 @@ docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
 ```bash
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
   run --rm --no-deps runtime-api python -c \
-  "import json,urllib.request; u='http://qdrant:6333/collections/experimentops_runbooks'; print(json.dumps(json.load(urllib.request.urlopen(u)), indent=2))" \
-  | tee /var/log/experimentops-deploy/runbook-alias-collection.json
+  "import json,urllib.request; u='http://qdrant:6333/collections/forensics_runbooks'; print(json.dumps(json.load(urllib.request.urlopen(u)), indent=2))" \
+  | tee /var/log/forensics-deploy/runbook-alias-collection.json
 ```
 
 再列出 alias 映射：
@@ -440,8 +440,8 @@ docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
   run --rm --no-deps runtime-api python -c \
   "import json,urllib.request; print(json.dumps(json.load(urllib.request.urlopen('http://qdrant:6333/aliases')), indent=2))" \
-  | tee /var/log/experimentops-deploy/runbook-aliases.json
-grep -q 'experimentops_runbooks' /var/log/experimentops-deploy/runbook-aliases.json
+  | tee /var/log/forensics-deploy/runbook-aliases.json
+grep -q 'forensics_runbooks' /var/log/forensics-deploy/runbook-aliases.json
 ```
 
 只有两个命令都成功，才进入下一步。alias 缺失时重新检查 indexer 日志，不要创建同名空 collection。
@@ -474,15 +474,15 @@ VM 内通过 gateway 检查：
 ```bash
 curl -fsS http://127.0.0.1/healthz
 curl -fsS http://127.0.0.1/readyz \
-  | tee /var/log/experimentops-deploy/readyz.json
-grep -q '"status":"ready"' /var/log/experimentops-deploy/readyz.json
+  | tee /var/log/forensics-deploy/readyz.json
+grep -q '"status":"ready"' /var/log/forensics-deploy/readyz.json
 ```
 
 运行仓库检查脚本：
 
 ```bash
-cd /opt/experimentops/current/deploy/single-vm
-sudo -u "$USER" env ENV_FILE=/etc/experimentops/single-vm.env \
+cd /opt/forensics/current/deploy/single-vm
+sudo -u "$USER" env ENV_FILE=/etc/forensics/single-vm.env \
   BASE_URL=http://127.0.0.1 ./scripts/check.sh
 ```
 
@@ -504,23 +504,23 @@ Windows 以管理员身份编辑 hosts：
 
 ```powershell
 Add-Content -Path C:\Windows\System32\drivers\etc\hosts \
-  -Value "`n192.168.56.10 experimentops.local"
+  -Value "`n192.168.56.10 forensics.local"
 ipconfig /flushdns
-Resolve-DnsName experimentops.local
+Resolve-DnsName forensics.local
 ```
 
 执行宿主检查：
 
 ```powershell
-Set-Location D:\python-projects\research-copilot\deploy\single-vm
-.\host-check.ps1 -BaseUrl http://experimentops.local -VmAddress 192.168.56.10
+Set-Location D:\python-projects\forensics\deploy\single-vm
+.\host-check.ps1 -BaseUrl http://forensics.local -VmAddress 192.168.56.10
 ```
 
 手工确认：
 
 ```powershell
-Invoke-RestMethod http://experimentops.local/healthz
-Invoke-RestMethod http://experimentops.local/readyz
+Invoke-RestMethod http://forensics.local/healthz
+Invoke-RestMethod http://forensics.local/readyz
 Test-NetConnection 192.168.56.10 -Port 80
 @(3306, 6379, 9000, 6333) | ForEach-Object {
   Test-NetConnection 192.168.56.10 -Port $_ -InformationLevel Quiet
@@ -557,12 +557,12 @@ printf 'investigation=%s\n' "$INVESTIGATION_ID"
 for attempt in $(seq 1 120); do
   curl -fsS "$BASE_URL/api/v1/investigations/$INVESTIGATION_ID" \
     -H "Authorization: Bearer $TOKEN" \
-    > /var/log/experimentops-deploy/investigation.json
-  STATUS=$(python3 -c 'import json; print(json.load(open("/var/log/experimentops-deploy/investigation.json"))["status"])')
+    > /var/log/forensics-deploy/investigation.json
+  STATUS=$(python3 -c 'import json; print(json.load(open("/var/log/forensics-deploy/investigation.json"))["status"])')
   case "$STATUS" in awaiting_approval|needs_human|completed|failed) break;; esac
   sleep 2
 done
-python3 -m json.tool /var/log/experimentops-deploy/investigation.json
+python3 -m json.tool /var/log/forensics-deploy/investigation.json
 ```
 
 验收断言：
@@ -570,7 +570,7 @@ python3 -m json.tool /var/log/experimentops-deploy/investigation.json
 ```bash
 python3 - <<'PY'
 import json
-p = json.load(open('/var/log/experimentops-deploy/investigation.json'))
+p = json.load(open('/var/log/forensics-deploy/investigation.json'))
 assert p['policy'] == 'llm'
 assert p['policy_used'] == 'llm'
 assert p['degraded'] is False
@@ -588,8 +588,8 @@ PY
 若状态为 `awaiting_approval`，提取 approval 和 version：
 
 ```bash
-APPROVAL_ID=$(python3 -c 'import json; print(json.load(open("/var/log/experimentops-deploy/investigation.json"))["approval"]["id"])')
-VERSION=$(python3 -c 'import json; print(json.load(open("/var/log/experimentops-deploy/investigation.json"))["version"])')
+APPROVAL_ID=$(python3 -c 'import json; print(json.load(open("/var/log/forensics-deploy/investigation.json"))["approval"]["id"])')
+VERSION=$(python3 -c 'import json; print(json.load(open("/var/log/forensics-deploy/investigation.json"))["version"])')
 APPROVER_TOKEN=$(curl -fsS -X POST "$BASE_URL/api/v1/auth/login" \
   -H 'Content-Type: application/json' \
   -d '{"email":"approver@demo.local","password":"demo123"}' \
@@ -599,7 +599,7 @@ curl -fsS -X POST "$BASE_URL/api/v1/approvals/$APPROVAL_ID/decision" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: vm-approval-smoke-001' \
   -d "{\"decision\":\"approved\",\"comment\":\"VM acceptance\",\"expected_version\":$VERSION}" \
-  | tee /var/log/experimentops-deploy/approval-result.json
+  | tee /var/log/forensics-deploy/approval-result.json
 ```
 
 确认 `action_executed` 和 `recovery_verified` 是分别记录的布尔值；真实生产动作接入前，不把演示执行器等同于组织变更系统。
@@ -611,8 +611,8 @@ curl -fsS -X POST "$BASE_URL/api/v1/approvals/$APPROVAL_ID/decision" \
 ```bash
 timeout 20 curl -N "$BASE_URL/api/v1/investigations/$INVESTIGATION_ID/events" \
   -H "Authorization: Bearer $TOKEN" \
-  | tee /var/log/experimentops-deploy/sse-first.txt || true
-LAST_EVENT_ID=$(awk '/^id: /{id=$2} END{print id}' /var/log/experimentops-deploy/sse-first.txt)
+  | tee /var/log/forensics-deploy/sse-first.txt || true
+LAST_EVENT_ID=$(awk '/^id: /{id=$2} END{print id}' /var/log/forensics-deploy/sse-first.txt)
 printf 'last_event_id=%s\n' "$LAST_EVENT_ID"
 ```
 
@@ -622,7 +622,7 @@ printf 'last_event_id=%s\n' "$LAST_EVENT_ID"
 curl -N "$BASE_URL/api/v1/investigations/$INVESTIGATION_ID/events" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Last-Event-ID: $LAST_EVENT_ID" \
-  | tee /var/log/experimentops-deploy/sse-resume.txt
+  | tee /var/log/forensics-deploy/sse-resume.txt
 ```
 
 续传事件 ID必须大于 `$LAST_EVENT_ID`，且响应不应被 Nginx 批量缓冲。
@@ -641,21 +641,21 @@ curl -fsS http://127.0.0.1/readyz
 检查 volume 未被重建：
 
 ```bash
-docker volume ls | grep experimentops-single-vm
+docker volume ls | grep forensics-single-vm
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" ps
 ```
 
 ### 9.19 创建并核验 MySQL 备份
 
-仓库脚本默认写入 `/var/backups/experimentops`：
+仓库脚本默认写入 `/var/backups/forensics`：
 
 ```bash
-cd /opt/experimentops/current/deploy/single-vm
-sudo install -d -m 0750 /var/backups/experimentops
-sudo env ENV_FILE=/etc/experimentops/single-vm.env \
+cd /opt/forensics/current/deploy/single-vm
+sudo install -d -m 0750 /var/backups/forensics
+sudo env ENV_FILE=/etc/forensics/single-vm.env \
   ./scripts/backup-mysql.sh
-sudo ls -lh /var/backups/experimentops
-sudo gzip -t /var/backups/experimentops/*.sql.gz
+sudo ls -lh /var/backups/forensics
+sudo gzip -t /var/backups/forensics/*.sql.gz
 ```
 
 复制最新备份到隔离恢复环境，执行恢复并查询关键表。`gzip -t` 只验证压缩包，不验证数据库逻辑可恢复。
@@ -665,10 +665,10 @@ sudo gzip -t /var/backups/experimentops/*.sql.gz
 保存但不要泄露 secrets：
 
 ```bash
-cd /var/log/experimentops-deploy
+cd /var/log/forensics-deploy
 sha256sum runbook-index.json runbook-aliases.json readyz.json investigation.json \
   > evidence.sha256
-tar -czf "experimentops-deploy-evidence-$(date +%F-%H%M%S).tar.gz" \
+tar -czf "forensics-deploy-evidence-$(date +%F-%H%M%S).tar.gz" \
   runbook-index.json runbook-alias-collection.json runbook-aliases.json \
   readyz.json investigation.json sse-first.txt sse-resume.txt evidence.sha256
 ```
@@ -680,9 +680,9 @@ tar -czf "experimentops-deploy-evidence-$(date +%F-%H%M%S).tar.gz" \
 手工路径成功后，可执行：
 
 ```bash
-cd /opt/experimentops/current/deploy/single-vm
-ENV_FILE=/etc/experimentops/single-vm.env ./scripts/deploy.sh
-ENV_FILE=/etc/experimentops/single-vm.env BASE_URL=http://127.0.0.1 ./scripts/check.sh
+cd /opt/forensics/current/deploy/single-vm
+ENV_FILE=/etc/forensics/single-vm.env ./scripts/deploy.sh
+ENV_FILE=/etc/forensics/single-vm.env BASE_URL=http://127.0.0.1 ./scripts/check.sh
 ```
 
 `deploy.sh` 会按顺序校验配置/Nginx、构建镜像、启动中间件、运行 migration、构建 Runbook、校验 alias、启动 API/Worker/gateway。它不会替代宿主检查、真实 LLM 调查、审批、SSE 或备份验收。
@@ -692,19 +692,19 @@ ENV_FILE=/etc/experimentops/single-vm.env BASE_URL=http://127.0.0.1 ./scripts/ch
 ### 11.1 更新
 
 1. 在宿主对新 commit 测试、打包和校验；
-2. 传入新的 `/opt/experimentops/releases/<commit>`；
+2. 传入新的 `/opt/forensics/releases/<commit>`；
 3. 备份 MySQL并记录当前 Runbook manifest；
-4. 临时把 `/opt/experimentops/current` 指向新 release；
+4. 临时把 `/opt/forensics/current` 指向新 release；
 5. 依次 build、migration、indexer、alias 校验、应用启动和 readiness；
 6. 执行宿主访问和 LLM 闭环。
 
 命令骨架：
 
 ```bash
-sudo ln -sfn "/opt/experimentops/releases/$NEW_COMMIT" /opt/experimentops/current
-cd /opt/experimentops/current/deploy/single-vm
-ENV_FILE=/etc/experimentops/single-vm.env ./scripts/deploy.sh
-ENV_FILE=/etc/experimentops/single-vm.env BASE_URL=http://127.0.0.1 ./scripts/check.sh
+sudo ln -sfn "/opt/forensics/releases/$NEW_COMMIT" /opt/forensics/current
+cd /opt/forensics/current/deploy/single-vm
+ENV_FILE=/etc/forensics/single-vm.env ./scripts/deploy.sh
+ENV_FILE=/etc/forensics/single-vm.env BASE_URL=http://127.0.0.1 ./scripts/check.sh
 ```
 
 ### 11.2 回滚
@@ -712,9 +712,9 @@ ENV_FILE=/etc/experimentops/single-vm.env BASE_URL=http://127.0.0.1 ./scripts/ch
 先判断数据库 migration 是否向后兼容。若兼容：
 
 ```bash
-sudo ln -sfn "/opt/experimentops/releases/$OLD_COMMIT" /opt/experimentops/current
-cd /opt/experimentops/current/deploy/single-vm
-ENV_FILE=/etc/experimentops/single-vm.env ./scripts/deploy.sh
+sudo ln -sfn "/opt/forensics/releases/$OLD_COMMIT" /opt/forensics/current
+cd /opt/forensics/current/deploy/single-vm
+ENV_FILE=/etc/forensics/single-vm.env ./scripts/deploy.sh
 ```
 
 旧 release 的 indexer 会重新发布旧 Runbook 源。不要手工删除 alias 或 volumes。若 migration 不向后兼容，按经过演练的数据库恢复计划执行，而不是强行启动旧容器。
@@ -736,8 +736,8 @@ docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" down
 删除旧 release 前解析绝对路径并确认不是 current：
 
 ```bash
-readlink -f /opt/experimentops/current
-find /opt/experimentops/releases -mindepth 1 -maxdepth 1 -type d -printf '%p\n'
+readlink -f /opt/forensics/current
+find /opt/forensics/releases -mindepth 1 -maxdepth 1 -type d -printf '%p\n'
 ```
 
 本 Runbook 不授权删除 volumes、当前 release、模型缓存或备份。
@@ -745,7 +745,7 @@ find /opt/experimentops/releases -mindepth 1 -maxdepth 1 -type d -printf '%p\n'
 ## 13. 最终验收清单
 
 - [ ] 发布包来自明确 commit，SHA-256 校验通过
-- [ ] `/etc/experimentops/single-vm.env` 权限为 600，无占位符
+- [ ] `/etc/forensics/single-vm.env` 权限为 600，无占位符
 - [ ] `AGENT_POLICY=llm`、`LLM_REQUIRED=true`、`RUNBOOK_REQUIRED=true`
 - [ ] MySQL、Redis、MinIO、Qdrant 先启动，且未映射宿主端口
 - [ ] Alembic migration 退出 0

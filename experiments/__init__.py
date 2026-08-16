@@ -1,1 +1,1 @@
-"""Experiment modules for Research Copilot."""
+"""Experiment modules for Forensics."""

@@ -1,4 +1,4 @@
-name: ${COMPOSE_PROJECT_NAME:-experimentops-single-vm}
+name: ${COMPOSE_PROJECT_NAME:-forensics-single-vm}
 
 x-app-environment: &app-environment
   ENVIRONMENT: ${ENVIRONMENT:-single-vm}
@@ -7,20 +7,20 @@ x-app-environment: &app-environment
   AGENT_POLICY: ${AGENT_POLICY:-llm}
   LLM_REQUIRED: ${LLM_REQUIRED:-true}
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
-  DATABASE_URL: mysql+pymysql://${MYSQL_USER:-experimentops}:${MYSQL_PASSWORD_URLENCODED:?MYSQL_PASSWORD_URLENCODED is required}@mysql:3306/${MYSQL_DATABASE:-experiment_ops}
+  DATABASE_URL: mysql+pymysql://${MYSQL_USER:-forensics}:${MYSQL_PASSWORD_URLENCODED:?MYSQL_PASSWORD_URLENCODED is required}@mysql:3306/${MYSQL_DATABASE:-forensics}
   REDIS_URL: redis://:${REDIS_PASSWORD_URLENCODED:?REDIS_PASSWORD_URLENCODED is required}@redis:6379/0
   MINIO_HOST: minio
   MINIO_PORT: 9000
   MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
   MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
-  MINIO_BUCKET_RAW: ${MINIO_BUCKET_RAW:-experimentops-raw}
-  MINIO_BUCKET_ARTIFACTS: ${MINIO_BUCKET_ARTIFACTS:-experimentops-artifacts}
+  MINIO_BUCKET_RAW: ${MINIO_BUCKET_RAW:-forensics-raw}
+  MINIO_BUCKET_ARTIFACTS: ${MINIO_BUCKET_ARTIFACTS:-forensics-artifacts}
   QDRANT_HOST: qdrant
   QDRANT_PORT: 6333
   QDRANT_URL: http://qdrant:6333
-  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-experimentops_knowledge}
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-forensics_knowledge}
   RUNBOOK_REQUIRED: ${RUNBOOK_REQUIRED:-true}
-  RUNBOOK_ALIAS: ${RUNBOOK_ALIAS:-experimentops_runbooks}
+  RUNBOOK_ALIAS: ${RUNBOOK_ALIAS:-forensics_runbooks}
   RUNBOOK_DENSE_MODEL: ${RUNBOOK_DENSE_MODEL:-BAAI/bge-m3}
   RUNBOOK_DENSE_DIMENSION: ${RUNBOOK_DENSE_DIMENSION:-1024}
   VECTOR_STORE_PROVIDER: ${VECTOR_STORE_PROVIDER:-stub}
@@ -138,8 +138,8 @@ services:
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-experiment_ops}
-      MYSQL_USER: ${MYSQL_USER:-experimentops}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-forensics}
+      MYSQL_USER: ${MYSQL_USER:-forensics}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is required}
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
     expose:
@@ -196,8 +196,8 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
-      MINIO_BUCKET_RAW: ${MINIO_BUCKET_RAW:-experimentops-raw}
-      MINIO_BUCKET_ARTIFACTS: ${MINIO_BUCKET_ARTIFACTS:-experimentops-artifacts}
+      MINIO_BUCKET_RAW: ${MINIO_BUCKET_RAW:-forensics-raw}
+      MINIO_BUCKET_ARTIFACTS: ${MINIO_BUCKET_ARTIFACTS:-forensics-artifacts}
     depends_on:
       - minio
     entrypoint: >-

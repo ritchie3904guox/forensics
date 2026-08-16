@@ -1,4 +1,4 @@
-# ExperimentOps 当前工作树交接
+# Forensics 当前工作树交接
 
 ## 交接范围
 
@@ -15,7 +15,7 @@
   - 覆盖上下文传入、动态参数和非法决策回退。
 - `README.md`、`README.zh-CN.md`
   - 补充当前 LLM 策略能力和系统链路说明。
-- 删除旧 Research Copilot 研究提案、逐字稿和旧控制台图片，避免与 ExperimentOps 产品叙述并存。
+- 删除旧 Forensics 研究提案、逐字稿和旧控制台图片，避免与 Forensics 产品叙述并存。
 
 ## 尚未解决的架构问题
 

@@ -1,4 +1,4 @@
-# ExperimentOps Agent Linux 服务器部署指南
+# Forensics Linux 服务器部署指南
 
 本文给出一台 Linux 服务器上的生产形态部署步骤。它使用仓库根目录 `docker-compose.yml`，便于开发/内网验收；需要只发布 Nginx、隔离中间件端口时，使用更严格的 [单 VM 部署方案](single-vm-deployment.md)。
 
@@ -43,13 +43,13 @@ curl -I https://api.deepseek.com
 ## 3. 获取并冻结版本
 
 ```bash
-sudo mkdir -p /opt/experimentops/releases /opt/experimentops/shared/models
-sudo chown -R "$USER":"$USER" /opt/experimentops
-cd /opt/experimentops/releases
-git clone <repository-url> research-copilot
-cd research-copilot
+sudo mkdir -p /opt/forensics/releases /opt/forensics/shared/models
+sudo chown -R "$USER":"$USER" /opt/forensics
+cd /opt/forensics/releases
+git clone <repository-url> forensics
+cd forensics
 git fetch --all --tags --prune
-git checkout codex/experiment-ops-agent
+git checkout codex/forensics
 git rev-parse HEAD
 git status --short
 ```
@@ -93,15 +93,15 @@ JWT_SECRET=<至少32字符随机值>
 
 MYSQL_ROOT_PASSWORD=<随机值>
 MYSQL_PASSWORD=<随机值>
-DATABASE_URL=mysql+pymysql://experimentops:<URL编码密码>@mysql:3306/experiment_ops
+DATABASE_URL=mysql+pymysql://forensics:<URL编码密码>@mysql:3306/forensics
 REDIS_URL=redis://redis:6379/0
 
 QDRANT_URL=http://qdrant:6333
 RUNBOOK_REQUIRED=true
-RUNBOOK_ALIAS=experimentops_runbooks
+RUNBOOK_ALIAS=forensics_runbooks
 RUNBOOK_DENSE_MODEL=BAAI/bge-m3
 RUNBOOK_DENSE_DIMENSION=1024
-MEMORY_COLLECTION=experimentops_memories
+MEMORY_COLLECTION=forensics_memories
 ```
 
 根 Compose 的 Redis 默认没有密码，适合受控内网开发；生产请改用单 VM Compose 或为 Redis 增加认证。数据库 URL中的特殊字符必须 URL encode。
@@ -120,7 +120,7 @@ docker compose --env-file .env config --quiet
 
 ```bash
 docker compose --env-file .env build --pull runtime-api worker migrate
-docker image ls | grep experimentops
+docker image ls | grep forensics
 ```
 
 首次构建会安装 CPU PyTorch 和后端依赖。保留构建日志和源 commit，便于回滚。
@@ -159,7 +159,7 @@ docker compose --env-file .env run --rm runtime-api \
   python -m app.commands.index_runbooks \
   --source /app/runbooks \
   --qdrant-url http://qdrant:6333 \
-  --alias experimentops_runbooks
+  --alias forensics_runbooks
 ```
 
 标准输出是 JSON，包含 `changed`、`collection_name`、`manifest_hash`、`document_count` 和 `chunk_count`。保存它：
@@ -170,7 +170,7 @@ docker compose --env-file .env run --rm runtime-api \
   python -m app.commands.index_runbooks \
   --source /app/runbooks \
   --qdrant-url http://qdrant:6333 \
-  --alias experimentops_runbooks \
+  --alias forensics_runbooks \
   | tee deployment-evidence/runbook-index.json
 ```
 
@@ -182,7 +182,7 @@ docker compose --env-file .env run --rm runtime-api \
 
 ```bash
 docker compose --env-file .env run --rm --no-deps runtime-api python -c \
-  "import json,urllib.request; u='http://qdrant:6333/collections/experimentops_runbooks'; print(json.dumps(json.load(urllib.request.urlopen(u)), indent=2))"
+  "import json,urllib.request; u='http://qdrant:6333/collections/forensics_runbooks'; print(json.dumps(json.load(urllib.request.urlopen(u)), indent=2))"
 ```
 
 同时列出全部 alias，确认名称与目标：
@@ -267,12 +267,12 @@ curl -fsS http://127.0.0.1:8001/metrics
 至少备份 MySQL 和 Qdrant volume；MinIO 按保留策略备份。Runbook collection 可由版本化源重建，但事故记忆不可只依赖重建。
 
 ```bash
-mkdir -p /var/backups/experimentops
+mkdir -p /var/backups/forensics
 docker compose --env-file .env exec -T mysql \
   mysqldump -uroot -p"$(sed -n 's/^MYSQL_ROOT_PASSWORD=//p' .env)" \
-  --single-transaction experiment_ops \
-  | gzip -9 > /var/backups/experimentops/mysql-$(date +%F-%H%M%S).sql.gz
-gzip -t /var/backups/experimentops/mysql-*.sql.gz
+  --single-transaction forensics \
+  | gzip -9 > /var/backups/forensics/mysql-$(date +%F-%H%M%S).sql.gz
+gzip -t /var/backups/forensics/mysql-*.sql.gz
 ```
 
 在隔离环境定期执行恢复演练。仅有备份文件不等于可恢复。

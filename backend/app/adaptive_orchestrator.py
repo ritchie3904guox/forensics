@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -75,6 +75,37 @@ class FinalizerDecision(StrictContract):
     verification_plan: str = Field(min_length=1, max_length=2_000)
 
 
+class InvestigationRuntimeCheckpoint(StrictContract):
+    """Serializable state committed at durable orchestration boundaries."""
+
+    schema_version: Literal[1] = 1
+    stage: Literal[
+        "preflight",
+        "planner_decided",
+        "tool_completed",
+        "finalizer_decided",
+        "finalizer_rejected",
+        "completed",
+    ]
+    budget_remaining: float = Field(ge=0.0)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    tool_history: list[dict[str, Any]] = Field(default_factory=list)
+    hypotheses: list[dict[str, Any]] = Field(default_factory=list)
+    model_decisions: list[dict[str, Any]] = Field(default_factory=list)
+    context_snapshots: list[dict[str, Any]] = Field(default_factory=list)
+    rejected_tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    rejected_finalizations: list[dict[str, str]] = Field(default_factory=list)
+    pending_planner_decision: dict[str, Any] | None = None
+    pending_finalizer_decision: dict[str, Any] | None = None
+    final_result: dict[str, Any] | None = None
+    recalled_memories: list[dict[str, str]] = Field(default_factory=list)
+
+
+class CheckpointPersistenceError(RuntimeError):
+    """Signal that durable state was not committed and the job must be retried."""
+
+
 class PlannerFinalizer(Protocol):
     def plan(self, **kwargs: Any) -> PlannerDecision: ...
 
@@ -93,6 +124,10 @@ class ModelPlannerFinalizer:
     def set_trace_scope(self, trace_scope: str) -> None:
         self._trace_scope = trace_scope
         self._decision_sequence = 0
+
+    def restore_decision_sequence(self, decision_sequence: int) -> None:
+        """Continue trace numbering after a durable runtime checkpoint."""
+        self._decision_sequence = max(self._decision_sequence, decision_sequence)
 
     def plan(
         self,
@@ -282,22 +317,69 @@ class AdaptiveInvestigationOrchestrator:
         scenario: ExperimentData,
         *,
         recalled_memories: tuple[tuple[str, str], ...] = (),
+        resume_checkpoint: InvestigationRuntimeCheckpoint | dict[str, Any] | None = None,
+        checkpoint_callback: Callable[[InvestigationRuntimeCheckpoint], None] | None = None,
     ) -> InvestigationResult:
         gateway = ScenarioGateway(scenario, self.knowledge_index)
-        budget = self.initial_budget
-        steps: list[InvestigationStep] = []
-        evidence: list[AgentEvidence] = []
-        history: list[ToolCallRecord] = []
-        hypotheses: dict[str, HypothesisUpdate] = {}
-        model_decisions: list[InvestigationModelDecision] = []
-        context_snapshots: list[InvestigationContextSnapshot] = []
-        rejected_tool_calls: list[dict[str, Any]] = []
+        restored = (
+            resume_checkpoint
+            if isinstance(resume_checkpoint, InvestigationRuntimeCheckpoint)
+            else InvestigationRuntimeCheckpoint.model_validate(resume_checkpoint)
+            if resume_checkpoint
+            else None
+        )
+        if restored is None:
+            budget = self.initial_budget
+            steps: list[InvestigationStep] = []
+            evidence: list[AgentEvidence] = []
+            history: list[ToolCallRecord] = []
+            hypotheses: dict[str, HypothesisUpdate] = {}
+            model_decisions: list[InvestigationModelDecision] = []
+            context_snapshots: list[InvestigationContextSnapshot] = []
+            rejected_tool_calls: list[dict[str, Any]] = []
+            rejected_finalizations: list[dict[str, str]] = []
+            pending_planner: PlannerDecision | None = None
+            pending_finalizer: FinalizerDecision | None = None
+        else:
+            (
+                budget,
+                steps,
+                evidence,
+                history,
+                hypotheses,
+                model_decisions,
+                context_snapshots,
+                rejected_tool_calls,
+                rejected_finalizations,
+                pending_planner,
+                pending_finalizer,
+            ) = self._restore_runtime(restored)
+            recalled_memories = tuple(
+                (item["memory_id"], item["text"])
+                for item in restored.recalled_memories
+            )
+            if restored.stage == "completed" and restored.final_result is not None:
+                return self._result_from_payload(
+                    restored.final_result,
+                    budget=budget,
+                    steps=steps,
+                    evidence=evidence,
+                    model_decisions=model_decisions,
+                    context_snapshots=context_snapshots,
+                    hypotheses=hypotheses,
+                )
+
+        restore_model_sequence = getattr(self.planner_finalizer, "restore_decision_sequence", None)
+        if callable(restore_model_sequence):
+            restore_model_sequence(len(model_decisions))
 
         try:
             for phase, tool_name in (
                 (InvestigationAuditPhase.TRIAGE, "get_experiment_summary"),
                 (InvestigationAuditPhase.DATA_QUALITY, "check_sample_ratio"),
             ):
+                if tool_name in {step.action for step in steps}:
+                    continue
                 budget = self._invoke(
                     gateway=gateway,
                     phase=phase,
@@ -309,38 +391,86 @@ class AdaptiveInvestigationOrchestrator:
                     history=history,
                     reasoning_phase=InvestigationReasoningPhase.PREFLIGHT,
                 )
+                self._emit_checkpoint(
+                    "preflight",
+                    budget,
+                    steps,
+                    evidence,
+                    history,
+                    hypotheses,
+                    model_decisions,
+                    context_snapshots,
+                    rejected_tool_calls,
+                    rejected_finalizations,
+                    recalled_memories,
+                    checkpoint_callback,
+                )
 
-            while len(steps) < self.max_steps:
-                available = self._adaptive_tools(budget, steps, history)
-                planner_context = self._assemble_context(
-                    reasoning_phase=InvestigationReasoningPhase.ADAPTIVE_INVESTIGATION,
+            if restored is not None and restored.stage.startswith("finalizer"):
+                return self._finalize(
                     budget=budget,
                     steps=steps,
                     evidence=evidence,
                     history=history,
                     hypotheses=hypotheses,
-                    available_tools=tuple(spec.prompt_payload() for spec in available),
+                    model_decisions=model_decisions,
+                    context_snapshots=context_snapshots,
                     recalled_memories=recalled_memories,
                     rejected_tool_calls=rejected_tool_calls,
+                    rejected_finalizations=rejected_finalizations,
+                    pending_finalizer=pending_finalizer,
+                    checkpoint_callback=checkpoint_callback,
                 )
-                context_snapshots.append(
-                    self._context_audit(
-                        planner_context,
-                        sequence=len(context_snapshots) + 1,
-                        decision_sequence=len(model_decisions) + 1,
+
+            while len(steps) < self.max_steps:
+                if pending_planner is None:
+                    available = self._adaptive_tools(budget, steps, history)
+                    planner_context = self._assemble_context(
+                        reasoning_phase=InvestigationReasoningPhase.ADAPTIVE_INVESTIGATION,
+                        budget=budget,
+                        steps=steps,
+                        evidence=evidence,
+                        history=history,
+                        hypotheses=hypotheses,
+                        available_tools=tuple(spec.prompt_payload() for spec in available),
+                        recalled_memories=recalled_memories,
+                        rejected_tool_calls=rejected_tool_calls,
                     )
-                )
-                decision = self.planner_finalizer.plan(
-                    context_snapshot=planner_context.payload,
-                )
-                if not isinstance(decision, PlannerDecision):
-                    decision = PlannerDecision.model_validate(decision)
-                model_decisions.append(
-                    self._planner_audit(decision, len(model_decisions) + 1, self._model_metadata())
-                )
-                for update in decision.hypothesis_updates:
-                    self._validate_hypothesis_update(update, evidence)
-                    hypotheses[update.hypothesis_id] = update
+                    context_snapshots.append(
+                        self._context_audit(
+                            planner_context,
+                            sequence=len(context_snapshots) + 1,
+                            decision_sequence=len(model_decisions) + 1,
+                        )
+                    )
+                    decision = self.planner_finalizer.plan(
+                        context_snapshot=planner_context.payload,
+                    )
+                    if not isinstance(decision, PlannerDecision):
+                        decision = PlannerDecision.model_validate(decision)
+                    model_decisions.append(
+                        self._planner_audit(decision, len(model_decisions) + 1, self._model_metadata())
+                    )
+                    for update in decision.hypothesis_updates:
+                        self._validate_hypothesis_update(update, evidence)
+                        hypotheses[update.hypothesis_id] = update
+                    pending_planner = decision
+                    self._emit_checkpoint(
+                        "planner_decided",
+                        budget,
+                        steps,
+                        evidence,
+                        history,
+                        hypotheses,
+                        model_decisions,
+                        context_snapshots,
+                        rejected_tool_calls,
+                        rejected_finalizations,
+                        recalled_memories,
+                        checkpoint_callback,
+                        pending_planner=pending_planner,
+                    )
+                decision = pending_planner
                 if decision.decision_type == "finalize":
                     return self._finalize(
                         budget=budget,
@@ -352,6 +482,9 @@ class AdaptiveInvestigationOrchestrator:
                         context_snapshots=context_snapshots,
                         recalled_memories=recalled_memories,
                         rejected_tool_calls=rejected_tool_calls,
+                        rejected_finalizations=rejected_finalizations,
+                        pending_finalizer=pending_finalizer,
+                        checkpoint_callback=checkpoint_callback,
                     )
 
                 assert decision.tool_call is not None
@@ -369,6 +502,21 @@ class AdaptiveInvestigationOrchestrator:
                         history=history,
                         reasoning_phase=InvestigationReasoningPhase.ADAPTIVE_INVESTIGATION,
                     )
+                    pending_planner = None
+                    self._emit_checkpoint(
+                        "tool_completed",
+                        budget,
+                        steps,
+                        evidence,
+                        history,
+                        hypotheses,
+                        model_decisions,
+                        context_snapshots,
+                        rejected_tool_calls,
+                        rejected_finalizations,
+                        recalled_memories,
+                        checkpoint_callback,
+                    )
                 except ToolRegistryError as exc:
                     if rejected_tool_calls:
                         raise
@@ -378,6 +526,21 @@ class AdaptiveInvestigationOrchestrator:
                             "arguments": dict(decision.tool_call.arguments),
                             "reason": str(exc),
                         }
+                    )
+                    pending_planner = None
+                    self._emit_checkpoint(
+                        "tool_completed",
+                        budget,
+                        steps,
+                        evidence,
+                        history,
+                        hypotheses,
+                        model_decisions,
+                        context_snapshots,
+                        rejected_tool_calls,
+                        rejected_finalizations,
+                        recalled_memories,
+                        checkpoint_callback,
                     )
             return self._finalize(
                 budget=budget,
@@ -389,7 +552,12 @@ class AdaptiveInvestigationOrchestrator:
                 context_snapshots=context_snapshots,
                 recalled_memories=recalled_memories,
                 rejected_tool_calls=rejected_tool_calls,
+                rejected_finalizations=rejected_finalizations,
+                pending_finalizer=pending_finalizer,
+                checkpoint_callback=checkpoint_callback,
             )
+        except CheckpointPersistenceError:
+            raise
         except Exception as exc:
             gate_failure = isinstance(exc, EvidenceGateError)
             failure_metadata = self._model_metadata()
@@ -408,7 +576,7 @@ class AdaptiveInvestigationOrchestrator:
                 if gate_failure
                 else "The required Planner/Finalizer path failed; human intervention is required."
             )
-            return InvestigationResult(
+            result = InvestigationResult(
                 status="needs_human",
                 root_cause="",
                 confidence=0.0,
@@ -426,6 +594,22 @@ class AdaptiveInvestigationOrchestrator:
                 context_snapshots=tuple(context_snapshots),
                 hypotheses=self._hypothesis_audit(hypotheses),
             )
+            self._emit_checkpoint(
+                "completed",
+                budget,
+                steps,
+                evidence,
+                history,
+                hypotheses,
+                model_decisions,
+                context_snapshots,
+                rejected_tool_calls,
+                rejected_finalizations,
+                recalled_memories,
+                checkpoint_callback,
+                final_result=self._result_payload(result),
+            )
+            return result
 
     def _finalize(
         self,
@@ -439,36 +623,56 @@ class AdaptiveInvestigationOrchestrator:
         context_snapshots: list[InvestigationContextSnapshot],
         recalled_memories: tuple[tuple[str, str], ...],
         rejected_tool_calls: list[dict[str, Any]],
+        rejected_finalizations: list[dict[str, str]],
+        pending_finalizer: FinalizerDecision | None,
+        checkpoint_callback: Callable[[InvestigationRuntimeCheckpoint], None] | None,
     ) -> InvestigationResult:
-        rejected_finalizations: list[dict[str, str]] = []
-        for _ in range(2):
-            finalizer_context = self._assemble_context(
-                reasoning_phase=InvestigationReasoningPhase.SYNTHESIS,
-                budget=budget,
-                steps=steps,
-                evidence=evidence,
-                history=history,
-                hypotheses=hypotheses,
-                available_tools=(),
-                recalled_memories=recalled_memories,
-                rejected_tool_calls=rejected_tool_calls,
-                rejected_finalizations=tuple(rejected_finalizations),
-            )
-            context_snapshots.append(
-                self._context_audit(
-                    finalizer_context,
-                    sequence=len(context_snapshots) + 1,
-                    decision_sequence=len(model_decisions) + 1,
+        while len(rejected_finalizations) < 2:
+            if pending_finalizer is None:
+                finalizer_context = self._assemble_context(
+                    reasoning_phase=InvestigationReasoningPhase.SYNTHESIS,
+                    budget=budget,
+                    steps=steps,
+                    evidence=evidence,
+                    history=history,
+                    hypotheses=hypotheses,
+                    available_tools=(),
+                    recalled_memories=recalled_memories,
+                    rejected_tool_calls=rejected_tool_calls,
+                    rejected_finalizations=tuple(rejected_finalizations),
                 )
-            )
-            finalizer = self.planner_finalizer.finalize(
-                context_snapshot=finalizer_context.payload,
-            )
-            if not isinstance(finalizer, FinalizerDecision):
-                finalizer = FinalizerDecision.model_validate(finalizer)
-            model_decisions.append(
-                self._finalizer_audit(finalizer, len(model_decisions) + 1, self._model_metadata())
-            )
+                context_snapshots.append(
+                    self._context_audit(
+                        finalizer_context,
+                        sequence=len(context_snapshots) + 1,
+                        decision_sequence=len(model_decisions) + 1,
+                    )
+                )
+                finalizer = self.planner_finalizer.finalize(
+                    context_snapshot=finalizer_context.payload,
+                )
+                if not isinstance(finalizer, FinalizerDecision):
+                    finalizer = FinalizerDecision.model_validate(finalizer)
+                model_decisions.append(
+                    self._finalizer_audit(finalizer, len(model_decisions) + 1, self._model_metadata())
+                )
+                pending_finalizer = finalizer
+                self._emit_checkpoint(
+                    "finalizer_decided",
+                    budget,
+                    steps,
+                    evidence,
+                    history,
+                    hypotheses,
+                    model_decisions,
+                    context_snapshots,
+                    rejected_tool_calls,
+                    rejected_finalizations,
+                    recalled_memories,
+                    checkpoint_callback,
+                    pending_finalizer=pending_finalizer,
+                )
+            finalizer = pending_finalizer
             try:
                 self.evidence_gate.validate(
                     finalizer,
@@ -479,6 +683,21 @@ class AdaptiveInvestigationOrchestrator:
                 if rejected_finalizations:
                     raise
                 rejected_finalizations.append({"reason": str(exc)})
+                pending_finalizer = None
+                self._emit_checkpoint(
+                    "finalizer_rejected",
+                    budget,
+                    steps,
+                    evidence,
+                    history,
+                    hypotheses,
+                    model_decisions,
+                    context_snapshots,
+                    rejected_tool_calls,
+                    rejected_finalizations,
+                    recalled_memories,
+                    checkpoint_callback,
+                )
                 continue
             break
         if finalizer.recommended_action in _APPROVAL_REQUIRED_ACTIONS:
@@ -487,7 +706,7 @@ class AdaptiveInvestigationOrchestrator:
             status = "needs_human"
         else:
             status = "completed"
-        return InvestigationResult(
+        result = InvestigationResult(
             status=status,
             root_cause=finalizer.root_cause_code,
             confidence=finalizer.confidence,
@@ -502,6 +721,269 @@ class AdaptiveInvestigationOrchestrator:
             model_decisions=tuple(model_decisions),
             context_snapshots=tuple(context_snapshots),
             hypotheses=self._hypothesis_audit(hypotheses),
+        )
+        self._emit_checkpoint(
+            "completed",
+            budget,
+            steps,
+            evidence,
+            history,
+            hypotheses,
+            model_decisions,
+            context_snapshots,
+            rejected_tool_calls,
+            rejected_finalizations,
+            recalled_memories,
+            checkpoint_callback,
+            final_result=self._result_payload(result),
+        )
+        return result
+
+    @staticmethod
+    def _result_payload(result: InvestigationResult) -> dict[str, Any]:
+        return {
+            "status": result.status,
+            "root_cause": result.root_cause,
+            "confidence": result.confidence,
+            "proposed_action": result.proposed_action,
+            "action_executed": result.action_executed,
+            "summary": result.summary,
+            "policy_requested": result.policy_requested,
+            "policy_used": result.policy_used,
+            "degraded": result.degraded,
+            "degradation_reason": result.degradation_reason,
+        }
+
+    def _result_from_payload(
+        self,
+        payload: dict[str, Any],
+        *,
+        budget: float,
+        steps: list[InvestigationStep],
+        evidence: list[AgentEvidence],
+        model_decisions: list[InvestigationModelDecision],
+        context_snapshots: list[InvestigationContextSnapshot],
+        hypotheses: dict[str, HypothesisUpdate],
+    ) -> InvestigationResult:
+        return InvestigationResult(
+            status=str(payload["status"]),
+            root_cause=str(payload.get("root_cause", "")),
+            confidence=float(payload.get("confidence", 0.0)),
+            proposed_action=str(payload.get("proposed_action", "")),
+            action_executed=bool(payload.get("action_executed", False)),
+            summary=str(payload.get("summary", "")),
+            budget_remaining=budget,
+            steps=tuple(steps),
+            evidence=tuple(evidence),
+            policy_requested=str(payload.get("policy_requested", "llm")),
+            policy_used=str(payload.get("policy_used", "llm")),
+            degraded=bool(payload.get("degraded", False)),
+            degradation_reason=str(payload.get("degradation_reason", "")),
+            model_decisions=tuple(model_decisions),
+            context_snapshots=tuple(context_snapshots),
+            hypotheses=self._hypothesis_audit(hypotheses),
+        )
+
+    def _emit_checkpoint(
+        self,
+        stage: str,
+        budget: float,
+        steps: list[InvestigationStep],
+        evidence: list[AgentEvidence],
+        history: list[ToolCallRecord],
+        hypotheses: dict[str, HypothesisUpdate],
+        model_decisions: list[InvestigationModelDecision],
+        context_snapshots: list[InvestigationContextSnapshot],
+        rejected_tool_calls: list[dict[str, Any]],
+        rejected_finalizations: list[dict[str, str]],
+        recalled_memories: tuple[tuple[str, str], ...],
+        callback: Callable[[InvestigationRuntimeCheckpoint], None] | None,
+        *,
+        pending_planner: PlannerDecision | None = None,
+        pending_finalizer: FinalizerDecision | None = None,
+        final_result: dict[str, Any] | None = None,
+    ) -> InvestigationRuntimeCheckpoint:
+        checkpoint = InvestigationRuntimeCheckpoint(
+            stage=stage,
+            budget_remaining=budget,
+            steps=[
+                {
+                    "sequence": item.sequence,
+                    "phase": item.phase.value,
+                    "action": item.action,
+                    "arguments": item.arguments,
+                    "observation": item.observation,
+                    "evidence_id": item.evidence_id,
+                    "cost": item.cost,
+                    "budget_remaining": item.budget_remaining,
+                    "batch_id": item.batch_id,
+                }
+                for item in steps
+            ],
+            evidence=[
+                {
+                    "id": item.id,
+                    "evidence_type": item.evidence_type,
+                    "summary": item.summary,
+                    "payload": item.payload,
+                }
+                for item in evidence
+            ],
+            tool_history=[
+                {"tool_name": item.tool_name, "arguments": dict(item.arguments)}
+                for item in history
+            ],
+            hypotheses=[item.model_dump(mode="json") for item in hypotheses.values()],
+            model_decisions=[
+                {
+                    "sequence": item.sequence,
+                    "decision_type": item.decision_type,
+                    "current_focus": item.current_focus,
+                    "reason_summary": item.reason_summary,
+                    "tool_name": item.tool_name,
+                    "tool_arguments": item.tool_arguments,
+                    "expected_signal": item.expected_signal,
+                    "supporting_evidence_ids": list(item.supporting_evidence_ids),
+                    "conflicting_evidence_ids": list(item.conflicting_evidence_ids),
+                    "provider": item.provider,
+                    "model": item.model,
+                    "trace_id": item.trace_id,
+                    "attempt_count": item.attempt_count,
+                    "request_ids": list(item.request_ids),
+                    "repair_attempted": item.repair_attempted,
+                    "error_type": item.error_type,
+                }
+                for item in model_decisions
+            ],
+            context_snapshots=[
+                {
+                    "sequence": item.sequence,
+                    "decision_sequence": item.decision_sequence,
+                    "payload": item.payload,
+                    "digest": item.digest,
+                    "serialized_characters": item.serialized_characters,
+                }
+                for item in context_snapshots
+            ],
+            rejected_tool_calls=[dict(item) for item in rejected_tool_calls],
+            rejected_finalizations=[dict(item) for item in rejected_finalizations],
+            pending_planner_decision=(
+                pending_planner.model_dump(mode="json") if pending_planner is not None else None
+            ),
+            pending_finalizer_decision=(
+                pending_finalizer.model_dump(mode="json") if pending_finalizer is not None else None
+            ),
+            final_result=final_result,
+            recalled_memories=[
+                {"memory_id": memory_id, "text": text}
+                for memory_id, text in recalled_memories
+            ],
+        )
+        if callback is not None:
+            try:
+                callback(checkpoint)
+            except Exception as exc:
+                raise CheckpointPersistenceError(str(exc)) from exc
+        return checkpoint
+
+    @staticmethod
+    def _restore_runtime(
+        checkpoint: InvestigationRuntimeCheckpoint,
+    ) -> tuple[
+        float,
+        list[InvestigationStep],
+        list[AgentEvidence],
+        list[ToolCallRecord],
+        dict[str, HypothesisUpdate],
+        list[InvestigationModelDecision],
+        list[InvestigationContextSnapshot],
+        list[dict[str, Any]],
+        list[dict[str, str]],
+        PlannerDecision | None,
+        FinalizerDecision | None,
+    ]:
+        steps = [
+            InvestigationStep(
+                sequence=int(item["sequence"]),
+                phase=InvestigationAuditPhase(str(item["phase"])),
+                action=str(item["action"]),
+                arguments=dict(item.get("arguments", {})),
+                observation=str(item.get("observation", "")),
+                evidence_id=str(item["evidence_id"]),
+                cost=float(item["cost"]),
+                budget_remaining=float(item["budget_remaining"]),
+                batch_id=str(item["batch_id"]),
+            )
+            for item in checkpoint.steps
+        ]
+        evidence = [
+            AgentEvidence(
+                id=str(item["id"]),
+                evidence_type=str(item["evidence_type"]),
+                summary=str(item["summary"]),
+                payload=dict(item.get("payload", {})),
+            )
+            for item in checkpoint.evidence
+        ]
+        history = [
+            ToolCallRecord(str(item["tool_name"]), dict(item.get("arguments", {})))
+            for item in checkpoint.tool_history
+        ]
+        hypotheses = {
+            item.hypothesis_id: item
+            for item in (HypothesisUpdate.model_validate(value) for value in checkpoint.hypotheses)
+        }
+        model_decisions = [
+            InvestigationModelDecision(
+                sequence=int(item["sequence"]),
+                decision_type=str(item["decision_type"]),
+                current_focus=str(item["current_focus"]),
+                reason_summary=str(item["reason_summary"]),
+                tool_name=str(item.get("tool_name", "")),
+                tool_arguments=dict(item.get("tool_arguments", {})),
+                expected_signal=str(item.get("expected_signal", "")),
+                supporting_evidence_ids=tuple(item.get("supporting_evidence_ids", ())),
+                conflicting_evidence_ids=tuple(item.get("conflicting_evidence_ids", ())),
+                provider=str(item.get("provider", "")),
+                model=str(item.get("model", "")),
+                trace_id=str(item.get("trace_id", "")),
+                attempt_count=int(item.get("attempt_count", 0)),
+                request_ids=tuple(item.get("request_ids", ())),
+                repair_attempted=bool(item.get("repair_attempted", False)),
+                error_type=str(item.get("error_type", "")),
+            )
+            for item in checkpoint.model_decisions
+        ]
+        context_snapshots = [
+            InvestigationContextSnapshot(
+                sequence=int(item["sequence"]),
+                decision_sequence=int(item["decision_sequence"]),
+                payload=dict(item.get("payload", {})),
+                digest=str(item["digest"]),
+                serialized_characters=int(item["serialized_characters"]),
+            )
+            for item in checkpoint.context_snapshots
+        ]
+        return (
+            checkpoint.budget_remaining,
+            steps,
+            evidence,
+            history,
+            hypotheses,
+            model_decisions,
+            context_snapshots,
+            [dict(item) for item in checkpoint.rejected_tool_calls],
+            [dict(item) for item in checkpoint.rejected_finalizations],
+            (
+                PlannerDecision.model_validate(checkpoint.pending_planner_decision)
+                if checkpoint.pending_planner_decision is not None
+                else None
+            ),
+            (
+                FinalizerDecision.model_validate(checkpoint.pending_finalizer_decision)
+                if checkpoint.pending_finalizer_decision is not None
+                else None
+            ),
         )
 
     def _assemble_context(

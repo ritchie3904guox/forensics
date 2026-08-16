@@ -1,1 +1,1 @@
-"""Research Copilot runtime package."""
+"""Forensics runtime package."""

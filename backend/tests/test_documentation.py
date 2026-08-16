@@ -68,7 +68,7 @@ def test_primary_documents_describe_the_llm_first_runtime_boundary() -> None:
         "AGENT_POLICY=llm",
         "LLM_REQUIRED=true",
         "needs_human",
-        "experimentops_runbooks",
+        "forensics_runbooks",
         "model_decisions",
     ):
         assert required in documents
@@ -105,7 +105,7 @@ def test_single_vm_runbook_orders_the_production_boot_sequence() -> None:
         "up -d mysql redis minio minio-init qdrant",
         "run --rm migrate",
         "python -m app.commands.index_runbooks",
-        "/collections/experimentops_runbooks",
+        "/collections/forensics_runbooks",
         "up -d runtime-api worker gateway",
         "curl -fsS http://127.0.0.1/readyz",
         "/api/v1/alerts/$ALERT_ID/investigations",
@@ -121,7 +121,7 @@ def test_single_vm_templates_select_required_llm_and_runbook_dependencies() -> N
         "AGENT_POLICY=llm",
         "LLM_REQUIRED=true",
         "RUNBOOK_REQUIRED=true",
-        "RUNBOOK_ALIAS=experimentops_runbooks",
+        "RUNBOOK_ALIAS=forensics_runbooks",
     ):
         assert expected in environment
 
@@ -129,7 +129,7 @@ def test_single_vm_templates_select_required_llm_and_runbook_dependencies() -> N
         "AGENT_POLICY: ${AGENT_POLICY:-llm}",
         "LLM_REQUIRED: ${LLM_REQUIRED:-true}",
         "RUNBOOK_REQUIRED: ${RUNBOOK_REQUIRED:-true}",
-        "RUNBOOK_ALIAS: ${RUNBOOK_ALIAS:-experimentops_runbooks}",
+        "RUNBOOK_ALIAS: ${RUNBOOK_ALIAS:-forensics_runbooks}",
     ):
         assert expected in compose
 

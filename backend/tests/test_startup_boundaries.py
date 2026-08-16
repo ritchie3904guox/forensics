@@ -6,7 +6,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from app.experiment_config import ExperimentOpsSettings
+from app.experiment_config import ForensicsSettings
 from app.experiment_main import create_experiment_app
 from app.experiment_store import ExperimentRecord, ExperimentStore, UserRecord
 
@@ -32,9 +32,9 @@ def make_app(tmp_path: Path, *, seed_synthetic_data: bool):
 def test_seed_setting_defaults_to_demo_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEMO_MODE", "false")
     monkeypatch.delenv("SYNTHETIC_SEED_ON_START", raising=False)
-    non_demo = ExperimentOpsSettings()
+    non_demo = ForensicsSettings()
     monkeypatch.setenv("SYNTHETIC_SEED_ON_START", "true")
-    production_demo = ExperimentOpsSettings()
+    production_demo = ForensicsSettings()
 
     assert non_demo.demo_mode is False
     assert non_demo.synthetic_seed_on_start is False

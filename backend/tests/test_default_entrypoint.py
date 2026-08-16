@@ -3,10 +3,10 @@ from __future__ import annotations
 from app.main import app
 
 
-def test_default_entrypoint_is_experimentops_only() -> None:
+def test_default_entrypoint_is_forensics_only() -> None:
     paths = {route.path for route in app.routes}
 
-    assert app.title == "ExperimentOps Agent API"
+    assert app.title == "Forensics API"
     assert "/api/v1/experiments" in paths
     assert "/api/v1/alerts" in paths
     assert "/api/v1/projects" not in paths

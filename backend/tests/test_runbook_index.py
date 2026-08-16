@@ -11,6 +11,7 @@ from app.runbook_index import (
     QdrantRunbookIndex,
     RunbookIndexBuilder,
     RunbookIndexReadiness,
+    chunk_runbooks,
     load_runbooks,
 )
 
@@ -62,6 +63,20 @@ def test_versioned_repository_runbooks_load_markdown_and_yaml() -> None:
     assert any(document.id == "runbook_android_payment" for document in documents)
 
 
+def test_markdown_chunking_uses_sections_and_conditional_overlap() -> None:
+    documents = load_runbooks()
+    chunks = chunk_runbooks(documents)
+
+    assert len(documents) == 16
+    assert sum(document.kind == "runbook" for document in documents) == 15
+    assert len(chunks) >= 35
+    assert max(len(chunk.content) for chunk in chunks) == 600
+    assert sum(chunk.overlap_characters > 0 for chunk in chunks) >= 3
+    assert all(not chunk.content.lstrip().startswith("# ") for chunk in chunks)
+    assert all(len(chunk.content) <= 600 for chunk in chunks)
+    assert any(chunk.section_path for chunk in chunks)
+
+
 def test_bm25_sparse_encoder_round_trips_manifest() -> None:
     encoder = BM25SparseEncoder.fit(["Android 支付失败", "促销库存耗尽"])
 
@@ -78,7 +93,7 @@ def test_repeated_identical_build_is_idempotent() -> None:
     client = QdrantClient(":memory:")
     builder = RunbookIndexBuilder(
         client=client,
-        alias="experimentops_runbooks",
+        alias="forensics_runbooks",
         dense_encoder=TinyDenseEncoder(),
         validate_payload_indexes=False,
     )
@@ -89,7 +104,7 @@ def test_repeated_identical_build_is_idempotent() -> None:
     assert first.changed is True
     assert second.changed is False
     assert second.collection_name == first.collection_name
-    assert alias_target(client, "experimentops_runbooks") == first.collection_name
+    assert alias_target(client, "forensics_runbooks") == first.collection_name
 
 
 def test_failed_shadow_build_does_not_switch_alias() -> None:
@@ -97,7 +112,7 @@ def test_failed_shadow_build_does_not_switch_alias() -> None:
     documents = load_runbooks()
     initial = RunbookIndexBuilder(
         client=client,
-        alias="experimentops_runbooks",
+        alias="forensics_runbooks",
         dense_encoder=TinyDenseEncoder(),
         validate_payload_indexes=False,
     ).build(documents)
@@ -109,18 +124,18 @@ def test_failed_shadow_build_does_not_switch_alias() -> None:
     with pytest.raises(RuntimeError, match="simulated write failure"):
         RunbookIndexBuilder(
             client=FailOnUpsertClient(client),
-            alias="experimentops_runbooks",
+            alias="forensics_runbooks",
             dense_encoder=TinyDenseEncoder(),
             validate_payload_indexes=False,
         ).build(changed_documents)
 
-    assert alias_target(client, "experimentops_runbooks") == initial.collection_name
+    assert alias_target(client, "forensics_runbooks") == initial.collection_name
 
 
 def test_missing_alias_is_not_ready() -> None:
     readiness = RunbookIndexReadiness(
         client=QdrantClient(":memory:"),
-        alias="experimentops_runbooks",
+        alias="forensics_runbooks",
         expected_dense_dimension=4,
         require_payload_indexes=False,
     )
@@ -143,14 +158,14 @@ def test_invalid_schema_or_missing_manifest_is_not_ready(dense_dimension: int) -
             models.CreateAliasOperation(
                 create_alias=models.CreateAlias(
                     collection_name="incomplete_runbooks",
-                    alias_name="experimentops_runbooks",
+                    alias_name="forensics_runbooks",
                 )
             )
         ]
     )
     readiness = RunbookIndexReadiness(
         client=client,
-        alias="experimentops_runbooks",
+        alias="forensics_runbooks",
         expected_dense_dimension=4,
         require_payload_indexes=False,
     )
@@ -163,13 +178,13 @@ def test_runtime_hybrid_query_reads_prebuilt_alias_without_writes() -> None:
     dense_encoder = TinyDenseEncoder()
     RunbookIndexBuilder(
         client=client,
-        alias="experimentops_runbooks",
+        alias="forensics_runbooks",
         dense_encoder=dense_encoder,
         validate_payload_indexes=False,
     ).build(load_runbooks())
     index = QdrantRunbookIndex(
         client=client,
-        alias="experimentops_runbooks",
+        alias="forensics_runbooks",
         dense_encoder=dense_encoder,
     )
 
@@ -178,3 +193,30 @@ def test_runtime_hybrid_query_reads_prebuilt_alias_without_writes() -> None:
     assert results[0].document_id == "runbook_android_payment"
     assert results[0].version == "2026.08.1"
     assert results[0].citation.startswith("runbooks/v1/")
+
+
+def test_runtime_expands_only_same_section_neighbors() -> None:
+    client = QdrantClient(":memory:")
+    dense_encoder = TinyDenseEncoder()
+    RunbookIndexBuilder(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=dense_encoder,
+        validate_payload_indexes=False,
+    ).build(load_runbooks())
+    index = QdrantRunbookIndex(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=dense_encoder,
+    )
+
+    results = index.search(
+        "业务幂等键和历史样本误删率",
+        filters={"kind": "runbook", "document_id": "runbook_telemetry_duplicate"},
+        limit=1,
+    )
+
+    assert results[0].document_id == "runbook_telemetry_duplicate"
+    assert "业务幂等键" in results[0].content
+    assert "误删率" in results[0].content
+    assert len(results[0].expanded_positions) >= 2

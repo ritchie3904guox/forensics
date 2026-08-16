@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
     $portSuffix = if ($HttpPort -eq 80) { "" } else { ":$HttpPort" }
-    $BaseUrl = "http://experimentops.local$portSuffix"
+    $BaseUrl = "http://forensics.local$portSuffix"
 }
 
 function Test-TcpPort {

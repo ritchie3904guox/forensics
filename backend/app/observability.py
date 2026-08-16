@@ -9,33 +9,33 @@ from prometheus_client import Counter, Histogram
 
 
 HTTP_REQUESTS = Counter(
-    "experimentops_http_requests_total",
-    "HTTP requests handled by ExperimentOps",
+    "forensics_http_requests_total",
+    "HTTP requests handled by Forensics",
     ("method", "route", "status"),
 )
 HTTP_DURATION = Histogram(
-    "experimentops_http_request_duration_seconds",
-    "ExperimentOps HTTP request latency",
+    "forensics_http_request_duration_seconds",
+    "Forensics HTTP request latency",
     ("method", "route"),
 )
 INVESTIGATIONS = Counter(
-    "experimentops_investigations_started_total",
+    "forensics_investigations_started_total",
     "Investigation requests by requested and used policy",
     ("policy_requested", "policy_used"),
 )
 POLICY_DEGRADATIONS = Counter(
-    "experimentops_policy_degradations_total",
+    "forensics_policy_degradations_total",
     "Policy fallbacks to deterministic behavior",
     ("policy_requested", "reason_class"),
 )
 APPROVAL_DECISIONS = Counter(
-    "experimentops_approval_decisions_total",
+    "forensics_approval_decisions_total",
     "Approval decisions",
     ("decision",),
 )
 
 
-logger = logging.getLogger("experimentops.request")
+logger = logging.getLogger("forensics.request")
 
 
 def observe_http(method: str, route: str, status_code: int, started_at: float) -> None:

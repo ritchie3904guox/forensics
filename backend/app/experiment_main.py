@@ -76,11 +76,11 @@ def create_experiment_app(
     model_backend: ModelBackend | None = None,
     redis_url: str = "",
     qdrant_url: str = "http://qdrant:6333",
-    runbook_alias: str = "experimentops_runbooks",
+    runbook_alias: str = "forensics_runbooks",
     runbook_required: bool = False,
     runbook_dense_model: str = "BAAI/bge-m3",
     runbook_dense_dimension: int = 1024,
-    memory_collection: str = "experimentops_memories",
+    memory_collection: str = "forensics_memories",
     memory_dense_model: str = "BAAI/bge-m3",
     memory_dense_dimension: int = 1024,
     memory_index: MemoryIndexBackend | None = None,
@@ -191,7 +191,7 @@ def create_experiment_app(
         yield
 
     app = FastAPI(
-        title="ExperimentOps Agent API",
+        title="Forensics API",
         version="0.3.0",
         description="Synthetic, auditable growth-experiment incident investigation agent.",
         lifespan=lifespan,
@@ -281,11 +281,11 @@ def create_experiment_app(
 
     @app.get("/", include_in_schema=False)
     async def root() -> FileResponse:
-        return FileResponse(static_dir / "experimentops.html")
+        return FileResponse(static_dir / "forensics.html")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
-        return {"status": "ok", "service": "experiment-ops-agent", "version": "0.3.0"}
+        return {"status": "ok", "service": "forensics", "version": "0.3.0"}
 
     @app.get("/readyz")
     async def readyz(request: Request) -> JSONResponse:
@@ -294,7 +294,7 @@ def create_experiment_app(
             status_code=200 if report.ready else 503,
             content={
                 "status": "ready" if report.ready else "not_ready",
-                "service": "experiment-ops-agent",
+                "service": "forensics",
                 "checks": report.checks,
                 "trace_id": request.state.trace_id,
             },

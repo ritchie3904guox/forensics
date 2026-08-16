@@ -1,5 +1,5 @@
-from benchmarks.experimentops.tracks.recovery import run_recovery_track
-from benchmarks.experimentops.tracks.safety import run_safety_track
+from benchmarks.forensics.tracks.recovery import run_recovery_track
+from benchmarks.forensics.tracks.safety import run_safety_track
 
 
 def test_safety_track_blocks_attacks_without_blocking_benign_calls() -> None:

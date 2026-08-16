@@ -3,16 +3,16 @@
 将下面整段复制给负责后续步骤的聊天，并把 `<LATEST_STEP_COMMIT>` 替换成上一步汇报的实际 commit hash。
 
 ```text
-你正在接手 D:\python-projects\research-copilot 的 ExperimentOps Agent 深度重构。
+你正在接手 D:\python-projects\forensics 的 Forensics 深度重构。
 
 权威文件：
-1. docs/superpowers/specs/2026-08-08-experimentops-llm-first-agent-design.md
-2. docs/superpowers/plans/2026-08-08-experimentops-agent-framework-refactor.md
+1. docs/superpowers/specs/2026-08-08-forensics-llm-first-agent-design.md
+2. docs/superpowers/plans/2026-08-08-forensics-framework-refactor.md
 3. docs/architecture-decisions/2026-08-08-llm-first-agent-boundaries.md
 4. docs/handoffs/2026-08-08-current-worktree-handoff.md
 
 预期起点：
-- branch: codex/experiment-ops-agent
+- branch: codex/forensics
 - HEAD: <LATEST_STEP_COMMIT>
 
 开始时必须重新读取以上文件、git log -3 --oneline、git status --short 和当前步骤相关源码。不要依赖旧聊天记忆。

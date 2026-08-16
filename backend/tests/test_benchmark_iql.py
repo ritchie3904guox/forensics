@@ -1,4 +1,4 @@
-from benchmarks.experimentops.tracks.iql import run_iql_track
+from benchmarks.forensics.tracks.iql import run_iql_track
 
 
 def test_iql_track_trains_and_evaluates_governed_policy() -> None:

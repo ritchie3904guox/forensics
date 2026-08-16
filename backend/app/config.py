@@ -11,7 +11,7 @@ def _split_csv(value: str) -> list[str]:
 
 
 class Settings(BaseModel):
-    app_name: str = os.getenv("APP_NAME", "research-copilot-runtime")
+    app_name: str = os.getenv("APP_NAME", "forensics-runtime")
     app_version: str = os.getenv("APP_VERSION", "0.2.0")
     environment: str = os.getenv("ENVIRONMENT", "local")
     host: str = os.getenv("BACKEND_HOST", "0.0.0.0")

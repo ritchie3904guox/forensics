@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.adaptive_orchestrator import (
     AdaptiveInvestigationOrchestrator,
+    InvestigationRuntimeCheckpoint,
     ModelPlannerFinalizer,
     PlannerFinalizer,
 )
@@ -96,6 +97,8 @@ class InvestigationPolicyRouter:
         *,
         recalled_memories: tuple[tuple[str, str], ...] = (),
         trace_scope: str = "investigation",
+        resume_checkpoint: InvestigationRuntimeCheckpoint | dict[str, Any] | None = None,
+        checkpoint_callback: Callable[[InvestigationRuntimeCheckpoint], None] | None = None,
     ) -> InvestigationResult:
         if requested_policy == "heuristic":
             result = InvestigationAgent(knowledge_index=self.knowledge_index).run(
@@ -122,6 +125,8 @@ class InvestigationPolicyRouter:
         ).run(
             scenario,
             recalled_memories=recalled_memories,
+            resume_checkpoint=resume_checkpoint,
+            checkpoint_callback=checkpoint_callback,
         )
         if self.llm_api_key and result.degradation_reason:
             result = replace(

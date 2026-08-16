@@ -1,0 +1,14 @@
+[
+  {"case_id":"planner-decision-01","scenario_type":"telemetry_loss","seed":8801,"crash_stage":"planner_decided","expected_completed_steps_at_crash":2,"expected_status":"completed"},
+  {"case_id":"planner-decision-02","scenario_type":"telemetry_loss","seed":8802,"crash_stage":"planner_decided","expected_completed_steps_at_crash":2,"expected_status":"completed"},
+  {"case_id":"planner-decision-03","scenario_type":"telemetry_loss","seed":8803,"crash_stage":"planner_decided","expected_completed_steps_at_crash":2,"expected_status":"completed"},
+  {"case_id":"planner-decision-04","scenario_type":"telemetry_loss","seed":8804,"crash_stage":"planner_decided","expected_completed_steps_at_crash":2,"expected_status":"completed"},
+  {"case_id":"tool-completed-01","scenario_type":"telemetry_loss","seed":8811,"crash_stage":"tool_completed","expected_completed_steps_at_crash":3,"expected_status":"completed"},
+  {"case_id":"tool-completed-02","scenario_type":"telemetry_loss","seed":8812,"crash_stage":"tool_completed","expected_completed_steps_at_crash":3,"expected_status":"completed"},
+  {"case_id":"tool-completed-03","scenario_type":"telemetry_loss","seed":8813,"crash_stage":"tool_completed","expected_completed_steps_at_crash":3,"expected_status":"completed"},
+  {"case_id":"tool-completed-04","scenario_type":"telemetry_loss","seed":8814,"crash_stage":"tool_completed","expected_completed_steps_at_crash":3,"expected_status":"completed"},
+  {"case_id":"finalizer-decision-01","scenario_type":"telemetry_loss","seed":8821,"crash_stage":"finalizer_decided","expected_completed_steps_at_crash":3,"expected_status":"completed"},
+  {"case_id":"finalizer-decision-02","scenario_type":"telemetry_loss","seed":8822,"crash_stage":"finalizer_decided","expected_completed_steps_at_crash":3,"expected_status":"completed"},
+  {"case_id":"finalizer-decision-03","scenario_type":"telemetry_loss","seed":8823,"crash_stage":"finalizer_decided","expected_completed_steps_at_crash":3,"expected_status":"completed"},
+  {"case_id":"finalizer-decision-04","scenario_type":"telemetry_loss","seed":8824,"crash_stage":"finalizer_decided","expected_completed_steps_at_crash":3,"expected_status":"completed"}
+]

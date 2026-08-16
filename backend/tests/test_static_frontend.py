@@ -12,7 +12,7 @@ def test_experiment_console_escapes_untrusted_api_text() -> None:
     if node is None:
         pytest.skip("node is required for static frontend security tests")
 
-    app_js = Path(__file__).parents[1] / "app" / "static" / "experimentops.js"
+    app_js = Path(__file__).parents[1] / "app" / "static" / "forensics.js"
     source = app_js.read_text(encoding="utf-8")
     escape_function = source[source.index("function escapeHtml") : source.index("function headers")]
     script = (

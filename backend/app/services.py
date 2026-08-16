@@ -1497,7 +1497,7 @@ def build_context(
     packed_context = "\n\n".join(
         [
             "## System Rules",
-            "你是一个本地知识型 Research Copilot。遵循 plan-and-solve：先定义目标，再检索证据，再结合记忆求解。",
+            "你是一个本地知识型 Forensics。遵循 plan-and-solve：先定义目标，再检索证据，再结合记忆求解。",
             "只能使用当前项目记忆和全局知识资产回答，不要编造引用。",
             "## Task Goal",
             f"项目：{project.title}\n任务目标：{task_goal}\n当前 TODO：{todo_line}\n轮次：{request.sequence_id}",
@@ -2241,7 +2241,7 @@ def direct_llm_answer(
                 {
                     "role": "system",
                     "content": (
-                        "你是 Research Copilot 的直接回答兜底。当前工具或本地检索没有给出可用结果时，"
+                        "你是 Forensics 的直接回答兜底。当前工具或本地检索没有给出可用结果时，"
                         "基于模型已有知识、用户问题和少量上下文直接回答。不要暴露内部检索限制，"
                         "不要说“当前知识库找不到”“网络搜索找不到”或“只能基于证据”。"
                         "不要提及内部记忆、工具调用或检索流程，除非用户明确询问过程。"
@@ -2324,7 +2324,7 @@ def llm_agent_synthesize_answer(
                 {
                     "role": "system",
                     "content": (
-                        "你是 Research Copilot 的最终答案综合器。只回答用户当前问题，"
+                        "你是 Forensics 的最终答案综合器。只回答用户当前问题，"
                         "不要复述工具轨迹、执行日志、无关记忆或内部评分。"
                         "如果提供了 draft_final_answer，把它当草稿而不是必须原样输出。"
                         "如果提供了 evidence，可用 [C1] 这类标签引用；没有 evidence 时不要编造引用。"
@@ -2502,7 +2502,7 @@ def llm_plan_react_plan(
                 {
                     "role": "system",
                     "content": (
-                        "你是 Research Copilot 的 Plan-ReAct-MCP planner。"
+                        "你是 Forensics 的 Plan-ReAct-MCP planner。"
                         "只返回 JSON 对象，不要 Markdown。你要先输出计划，不要直接回答。"
                     ),
                 },
@@ -2602,7 +2602,7 @@ def llm_plan_react_next_step(
                 {
                     "role": "system",
                     "content": (
-                        "你是 Research Copilot 的 ReAct 执行器。只能返回 JSON 对象，不要 Markdown。"
+                        "你是 Forensics 的 ReAct 执行器。只能返回 JSON 对象，不要 Markdown。"
                         "每轮先简短 thought，再选择一个 MCP action 或结束当前节点。"
                     ),
                 },
@@ -2786,7 +2786,7 @@ def llm_plan_react_final_answer(
                 {
                     "role": "system",
                     "content": (
-                        "你是 Research Copilot。请基于 Plan-ReAct-MCP 的观察结果回答用户。"
+                        "你是 Forensics。请基于 Plan-ReAct-MCP 的观察结果回答用户。"
                         "如果引用 MCP observation，请使用 [C1] 这类 citation 标签。不要编造未观察到的事实。"
                     ),
                 },
@@ -3295,7 +3295,7 @@ def llm_agent_next_step(
                 {
                     "role": "system",
                     "content": (
-                        "你是 Research Copilot 的多步工具调用 Agent。"
+                        "你是 Forensics 的多步工具调用 Agent。"
                         "你只能返回一个 JSON 对象，不要 Markdown，不要解释。"
                         "如果还需要信息，选择一个工具；如果已经足够，action 使用 final_answer。"
                     ),
@@ -3928,7 +3928,7 @@ def llm_select_live_tool(
                 {
                     "role": "system",
                     "content": (
-                        "你是 Research Copilot 的工具规划器。你的唯一任务是决定是否调用工具，"
+                        "你是 Forensics 的工具规划器。你的唯一任务是决定是否调用工具，"
                         "不要回答用户问题。只能返回一个 JSON 对象，不要 Markdown。"
                     ),
                 },
@@ -4072,7 +4072,7 @@ def llm_live_tool_answer(
                 {
                     "role": "system",
                     "content": (
-                        "你是一个工具增强的 Research Copilot。工具已经完成事实查询，"
+                        "你是一个工具增强的 Forensics。工具已经完成事实查询，"
                         "你负责理解用户完整问题并基于工具结果推理作答。"
                         "不要把工具事实机械复述完就结束；如果用户询问建议、是否适合、风险、选择，"
                         "要给出明确判断、理由和注意事项。"
@@ -4114,7 +4114,7 @@ def answer_prompt(request: AnswerWithCitationsRequest) -> dict[str, object]:
             {
                 "role": "system",
                 "content": (
-                    "You are a plan-and-solve research copilot. Answer in concise Chinese markdown. "
+                    "You are a plan-and-solve forensics. Answer in concise Chinese markdown. "
                     "Use only the supplied project context and evidence. "
                     "Do not invent citations. Refer to evidence labels like [C1]."
                 ),

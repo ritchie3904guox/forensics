@@ -296,7 +296,7 @@ class PersistentIncidentMemoryRepository:
                 confidence=0.9 if evidence.evidence_type in {"metric", "allocation", "release", "business_event", "segment"} else 0.6,
                 provenance_ids=(f"{investigation_id}_{evidence.id}",),
                 tags={
-                    "product": "experimentops",
+                    "product": "forensics",
                     "experiment_id": experiment_id,
                     "evidence_type": evidence.evidence_type,
                     "subject": f"experiment:{experiment_id}",
@@ -330,7 +330,7 @@ class PersistentIncidentMemoryRepository:
         semantic_key = f"root_cause:{root_cause}"
         memory = self.lifecycle.from_diagnosis(
             text=(
-                f"ExperimentOps checkout conversion investigation {investigation_id} "
+                f"Forensics checkout conversion investigation {investigation_id} "
                 f"diagnosed root cause {root_cause}."
             ),
             confidence=confidence,
@@ -338,7 +338,7 @@ class PersistentIncidentMemoryRepository:
             provenance_ids=provenance_ids,
             recovery_verified=recovery_verified,
             tags={
-                "product": "experimentops",
+                "product": "forensics",
                 "experiment_id": experiment_id,
                 "subject": "checkout_payment",
                 "predicate": "root_cause",
@@ -362,7 +362,7 @@ class PersistentIncidentMemoryRepository:
                 confidence=0.9 if evidence_type in {"metric", "allocation", "release", "business_event", "segment"} else 0.6,
                 provenance_ids=(str(evidence["id"]),),
                 tags={
-                    "product": "experimentops",
+                    "product": "forensics",
                     "experiment_id": experiment_id,
                     "evidence_type": evidence_type,
                     "subject": f"experiment:{experiment_id}",

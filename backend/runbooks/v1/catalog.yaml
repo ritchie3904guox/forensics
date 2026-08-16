@@ -7,7 +7,7 @@ documents:
     kind: runbook
     source: repository
     tags:
-      product: experimentops
+      product: forensics
       domain: payment
       scenario: android_release
   - id: runbook_inventory
@@ -16,7 +16,7 @@ documents:
     kind: runbook
     source: repository
     tags:
-      product: experimentops
+      product: forensics
       domain: inventory
       scenario: inventory_depletion
   - id: runbook_srm
@@ -25,7 +25,7 @@ documents:
     kind: runbook
     source: repository
     tags:
-      product: experimentops
+      product: forensics
       domain: allocation
       scenario: srm
   - id: runbook_telemetry
@@ -34,7 +34,7 @@ documents:
     kind: runbook
     source: repository
     tags:
-      product: experimentops
+      product: forensics
       domain: telemetry
       scenario: telemetry_loss
   - id: runbook_channel_mix
@@ -43,7 +43,7 @@ documents:
     kind: runbook
     source: repository
     tags:
-      product: experimentops
+      product: forensics
       domain: acquisition
       scenario: channel_mix
   - id: metric_payment_conversion
@@ -52,6 +52,96 @@ documents:
     kind: metric_definition
     source: repository
     tags:
-      product: experimentops
+      product: forensics
       domain: payment
       scenario: metric_definition
+  - id: runbook_ios_payment
+    file: ios-payment.md
+    title: iOS 发布后支付异常排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: payment
+      scenario: ios_release
+  - id: runbook_payment_gateway
+    file: payment-gateway-timeout.md
+    title: 支付网关超时与失败率上升排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: payment
+      scenario: gateway_timeout
+  - id: runbook_coupon_validation
+    file: coupon-validation.md
+    title: 优惠券校验异常排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: payment
+      scenario: coupon_validation
+  - id: runbook_inventory_lock
+    file: inventory-lock-contention.md
+    title: 库存锁冲突与超卖保护排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: inventory
+      scenario: inventory_lock
+  - id: runbook_bot_allocation
+    file: bot-allocation.md
+    title: 机器人流量导致实验分流异常排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: allocation
+      scenario: bot_traffic
+  - id: runbook_telemetry_duplicate
+    file: telemetry-duplicate-events.md
+    title: 埋点重复上报与指标虚高排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: telemetry
+      scenario: duplicate_events
+  - id: runbook_channel_attribution
+    file: channel-attribution-delay.md
+    title: 渠道归因延迟与流量结构误判排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: acquisition
+      scenario: attribution_delay
+  - id: runbook_metric_drift
+    file: metric-definition-drift.md
+    title: 指标定义漂移排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: telemetry
+      scenario: metric_drift
+  - id: runbook_guardrail
+    file: guardrail-regression.md
+    title: 实验护栏指标回归排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: allocation
+      scenario: guardrail_regression
+  - id: runbook_exposure_flag
+    file: exposure-flag-mismatch.md
+    title: Feature Flag 与曝光记录不一致排查
+    kind: runbook
+    source: repository
+    tags:
+      product: forensics
+      domain: allocation
+      scenario: exposure_mismatch

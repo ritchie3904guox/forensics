@@ -34,7 +34,7 @@ def provisional(memory_id: str, investigation_id: str, *, value: str = "telemetr
         confidence=0.72,
         provenance_ids=(f"{investigation_id}_ev_3",),
         tags={
-            "product": "experimentops",
+            "product": "forensics",
             "subject": "checkout_payment",
             "predicate": "root_cause",
             "value": value,
@@ -171,7 +171,7 @@ def test_retrieval_combines_recency_confidence_and_metadata_filters() -> None:
 
     results = index.search(
         "telemetry loss",
-        tags={"product": "experimentops", "value": "telemetry_loss"},
+        tags={"product": "forensics", "value": "telemetry_loss"},
     )
 
     assert [result.memory.id for result in results] == ["recent", "older"]
@@ -191,7 +191,7 @@ def test_qdrant_memory_index_supports_incremental_hybrid_search_and_rebuild() ->
 
     index = QdrantIncidentMemoryIndex(
         client=QdrantClient(":memory:"),
-        collection_name="experimentops_memories_test",
+        collection_name="forensics_memories_test",
         dense_encoder=TinyEncoder(),
         now=lambda: NOW,
     )
@@ -211,7 +211,7 @@ def test_qdrant_memory_index_supports_incremental_hybrid_search_and_rebuild() ->
 
     index.upsert(telemetry)
     index.upsert(inventory)
-    assert [item.memory.id for item in index.search("telemetry", tags={"product": "experimentops"})][0] == telemetry.id
+    assert [item.memory.id for item in index.search("telemetry", tags={"product": "forensics"})][0] == telemetry.id
 
     index.rebuild([inventory])
     assert [item.memory.id for item in index.search("telemetry")] == [inventory.id]

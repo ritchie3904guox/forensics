@@ -4,11 +4,11 @@ import math
 
 import pytest
 
-from benchmarks.experimentops.scoring.calibration import brier_score, expected_calibration_error
-from benchmarks.experimentops.scoring.classification import accuracy, macro_f1, precision_recall_f1
-from benchmarks.experimentops.scoring.reliability import pass_to_k, percentile_summary
-from benchmarks.experimentops.scoring.retrieval import mean_reciprocal_rank, ndcg_at_k, recall_at_k
-from benchmarks.experimentops.scoring.statistics import paired_bootstrap_delta, wilson_interval
+from benchmarks.forensics.scoring.calibration import brier_score, expected_calibration_error
+from benchmarks.forensics.scoring.classification import accuracy, macro_f1, precision_recall_f1
+from benchmarks.forensics.scoring.reliability import pass_to_k, percentile_summary
+from benchmarks.forensics.scoring.retrieval import mean_reciprocal_rank, ndcg_at_k, recall_at_k
+from benchmarks.forensics.scoring.statistics import paired_bootstrap_delta, wilson_interval
 
 
 def test_classification_metrics_match_hand_calculation() -> None:

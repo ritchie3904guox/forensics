@@ -7,7 +7,7 @@ import json
 from math import log
 from pathlib import Path
 import re
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import jieba
@@ -16,9 +16,13 @@ from qdrant_client import QdrantClient, models
 
 
 DENSE_VECTOR_NAME = "dense"
+TITLE_DENSE_VECTOR_NAME = "title_dense"
 SPARSE_VECTOR_NAME = "sparse"
-MANIFEST_SCHEMA_VERSION = 1
+MANIFEST_SCHEMA_VERSION = 2
 MANIFEST_KIND = "index_manifest"
+CHUNKING_SCHEMA_VERSION = 2
+DEFAULT_MAX_CHUNK_CHARACTERS = 600
+DEFAULT_OVERLAP_CHARACTERS = 90
 PAYLOAD_INDEXES: dict[str, models.PayloadSchemaType] = {
     "kind": models.PayloadSchemaType.KEYWORD,
     "document_id": models.PayloadSchemaType.KEYWORD,
@@ -59,10 +63,19 @@ class RunbookChunk:
     tags: dict[str, str]
     position: int
     content: str
+    section_path: tuple[str, ...] = ()
+    start_character: int = 0
+    end_character: int = 0
+    overlap_characters: int = 0
 
     @property
     def citation(self) -> str:
         return f"{self.source_path}#{self.id}"
+
+    @property
+    def embedding_text(self) -> str:
+        context = [self.title, *self.section_path, self.content]
+        return "\n".join(part for part in context if part).strip()
 
 
 @dataclass(frozen=True)
@@ -90,6 +103,10 @@ class RunbookSearchResult:
     citation: str
     score: float
     tags: dict[str, str]
+    chunk_id: str = ""
+    position: int = 0
+    section_path: tuple[str, ...] = ()
+    expanded_positions: tuple[int, ...] = ()
 
 
 def default_runbook_root() -> Path:
@@ -133,16 +150,137 @@ def load_runbooks(root: Path | str | None = None) -> list[RunbookDocument]:
     return documents
 
 
-def chunk_runbooks(documents: Sequence[RunbookDocument], *, max_characters: int = 480) -> list[RunbookChunk]:
+@dataclass(frozen=True)
+class _MarkdownSection:
+    path: tuple[str, ...]
+    content: str
+    start_character: int
+
+
+def _markdown_sections(document: RunbookDocument) -> list[_MarkdownSection]:
+    """Return body sections while keeping Markdown headings as contextual metadata."""
+
+    heading_stack: list[str] = []
+    sections: list[_MarkdownSection] = []
+    body_lines: list[str] = []
+    body_start = 0
+    offset = 0
+
+    def flush() -> None:
+        nonlocal body_lines, body_start
+        content = "\n".join(body_lines).strip()
+        if content:
+            leading = len("\n".join(body_lines)) - len("\n".join(body_lines).lstrip())
+            sections.append(
+                _MarkdownSection(
+                    path=tuple(heading_stack),
+                    content=content,
+                    start_character=body_start + leading,
+                )
+            )
+        body_lines = []
+
+    for raw_line in document.content.splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n")
+        heading = re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
+        if heading:
+            flush()
+            level = len(heading.group(1))
+            title = heading.group(2).strip()
+            if level == 1 and (not heading_stack or title == document.title):
+                heading_stack = []
+            else:
+                depth = max(level - 2, 0)
+                heading_stack = heading_stack[:depth]
+                heading_stack.append(title)
+        else:
+            if not body_lines:
+                body_start = offset
+            body_lines.append(line)
+        offset += len(raw_line)
+    flush()
+    return sections
+
+
+def _preferred_split(text: str, start: int, hard_end: int) -> int:
+    lower_bound = start + max((hard_end - start) // 2, 1)
+    for index in range(hard_end, lower_bound, -1):
+        if text[index - 1] in "。！？；.!?;\n":
+            return index
+    return hard_end
+
+
+def _overlap_start(text: str, start: int, end: int, overlap_characters: int) -> int:
+    target = max(start + 1, end - overlap_characters)
+    for index in range(target, end):
+        if text[index - 1] in "。！？；.!?;\n":
+            return index
+    return target
+
+
+def _split_section(
+    section: _MarkdownSection,
+    *,
+    max_characters: int,
+    overlap_characters: int,
+) -> list[tuple[str, int, int, int]]:
+    text = section.content
+    if len(text) <= max_characters:
+        start = section.start_character
+        return [(text, start, start + len(text), 0)]
+
+    parts: list[tuple[str, int, int, int]] = []
+    start = 0
+    previous_end = 0
+    while start < len(text):
+        hard_end = min(start + max_characters, len(text))
+        end = len(text) if hard_end == len(text) else _preferred_split(text, start, hard_end)
+        content = text[start:end].strip()
+        leading = len(text[start:end]) - len(text[start:end].lstrip())
+        trailing = len(text[start:end]) - len(text[start:end].rstrip())
+        actual_start = start + leading
+        actual_end = end - trailing
+        overlap = max(previous_end - actual_start, 0)
+        if content:
+            parts.append(
+                (
+                    content,
+                    section.start_character + actual_start,
+                    section.start_character + actual_end,
+                    overlap,
+                )
+            )
+        if end >= len(text):
+            break
+        previous_end = end
+        next_start = _overlap_start(text, start, end, overlap_characters)
+        start = next_start if next_start > start else end
+    return parts
+
+
+def chunk_runbooks(
+    documents: Sequence[RunbookDocument],
+    *,
+    max_characters: int = DEFAULT_MAX_CHUNK_CHARACTERS,
+    overlap_characters: int = DEFAULT_OVERLAP_CHARACTERS,
+) -> list[RunbookChunk]:
+    """Chunk Markdown by heading-bounded semantic sections with conditional overlap."""
+
+    if max_characters < 100:
+        raise ValueError("Runbook max chunk size must be at least 100 characters")
+    if overlap_characters < 0 or overlap_characters >= max_characters:
+        raise ValueError("Runbook overlap must be non-negative and smaller than max chunk size")
     chunks: list[RunbookChunk] = []
     for document in documents:
-        paragraphs = [part.strip() for part in re.split(r"\n\s*\n", document.content) if part.strip()]
-        parts: list[str] = []
-        for paragraph in paragraphs:
-            parts.extend(
-                paragraph[offset : offset + max_characters]
-                for offset in range(0, len(paragraph), max_characters)
+        parts = [
+            (section, content, start, end, overlap)
+            for section in _markdown_sections(document)
+            for content, start, end, overlap in _split_section(
+                section,
+                max_characters=max_characters,
+                overlap_characters=overlap_characters,
             )
+        ]
         chunks.extend(
             RunbookChunk(
                 id=f"{document.id}#chunk-{position}",
@@ -155,8 +293,12 @@ def chunk_runbooks(documents: Sequence[RunbookDocument], *, max_characters: int 
                 tags=document.tags,
                 position=position,
                 content=content,
+                section_path=section.path,
+                start_character=start,
+                end_character=end,
+                overlap_characters=overlap,
             )
-            for position, content in enumerate(parts, start=1)
+            for position, (section, content, start, end, overlap) in enumerate(parts, start=1)
         )
     return chunks
 
@@ -250,11 +392,16 @@ def manifest_point_id(alias: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"{alias}:runbook-index-manifest"))
 
 
-def _content_hash(documents: Sequence[RunbookDocument], dense_encoder: DenseEncoder) -> str:
+def _content_hash(
+    documents: Sequence[RunbookDocument],
+    dense_encoder: DenseEncoder,
+    chunking: Mapping[str, Any],
+) -> str:
     payload = {
         "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
         "dense_model": dense_encoder.model_name,
         "dense_dimension": dense_encoder.dimension,
+        "chunking": dict(chunking),
         "documents": [
             {
                 "id": document.id,
@@ -298,6 +445,25 @@ def read_manifest(client: Any, collection_name: str, alias: str) -> dict[str, An
     return dict(manifest) if payload.get("kind") == MANIFEST_KIND and isinstance(manifest, dict) else None
 
 
+def _merge_overlapping_texts(parts: Sequence[str]) -> str:
+    merged = ""
+    for raw_part in parts:
+        part = raw_part.strip()
+        if not part:
+            continue
+        if not merged:
+            merged = part
+            continue
+        maximum = min(len(merged), len(part), DEFAULT_OVERLAP_CHARACTERS * 2)
+        overlap = next(
+            (size for size in range(maximum, 0, -1) if merged.endswith(part[:size])),
+            0,
+        )
+        separator = "" if overlap else "\n\n"
+        merged = f"{merged}{separator}{part[overlap:]}"
+    return merged
+
+
 def validate_runbook_collection(
     client: Any,
     collection_name: str,
@@ -327,6 +493,11 @@ def validate_runbook_collection(
         raise ValueError("Runbook sparse vector manifest does not match")
     if int(manifest.get("dense_dimension", 0)) != expected_dense_dimension:
         raise ValueError("Runbook dense dimension manifest does not match")
+    title_vector_name = manifest.get("title_dense_vector_name")
+    if title_vector_name:
+        title_dense = vectors.get(str(title_vector_name)) if isinstance(vectors, dict) else None
+        if title_dense is None or title_dense.size != expected_dense_dimension:
+            raise ValueError("Runbook title dense vector schema does not match")
     BM25SparseEncoder.from_manifest(dict(manifest.get("sparse_encoder", {})))
     return manifest
 
@@ -339,6 +510,8 @@ class RunbookIndexBuilder:
         alias: str,
         dense_encoder: DenseEncoder,
         validate_payload_indexes: bool = True,
+        chunker: Callable[[Sequence[RunbookDocument]], list[RunbookChunk]] = chunk_runbooks,
+        chunking_manifest: Mapping[str, Any] | None = None,
     ):
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", alias):
             raise ValueError("Runbook alias may contain only letters, digits, underscores, and hyphens")
@@ -346,12 +519,26 @@ class RunbookIndexBuilder:
         self.alias = alias
         self.dense_encoder = dense_encoder
         self.validate_payload_indexes = validate_payload_indexes
+        self.chunker = chunker
+        self.chunking_manifest = dict(
+            chunking_manifest
+            or {
+                "schema_version": CHUNKING_SCHEMA_VERSION,
+                "strategy": "markdown_section_conditional_overlap",
+                "max_characters": DEFAULT_MAX_CHUNK_CHARACTERS,
+                "overlap_characters": DEFAULT_OVERLAP_CHARACTERS,
+                "heading_context": True,
+                "context_term_boost": 2.0,
+                "separate_title_vector": True,
+                "neighbor_expansion_supported": True,
+            }
+        )
 
     def build(self, documents: Sequence[RunbookDocument]) -> RunbookBuildResult:
         if not documents:
             raise ValueError("At least one Runbook document is required")
-        chunks = chunk_runbooks(documents)
-        desired_hash = _content_hash(documents, self.dense_encoder)
+        chunks = self.chunker(documents)
+        desired_hash = _content_hash(documents, self.dense_encoder, self.chunking_manifest)
         current_target = _alias_target(self.client, self.alias)
         if current_target:
             try:
@@ -379,27 +566,40 @@ class RunbookIndexBuilder:
         elif self.client.collection_exists(collection_name):
             self.client.delete_collection(collection_name)
 
-        sparse_encoder = BM25SparseEncoder.fit([f"{chunk.title}\n{chunk.content}" for chunk in chunks])
+        sparse_encoder = BM25SparseEncoder.fit([chunk.embedding_text for chunk in chunks])
         manifest = {
             "schema_version": MANIFEST_SCHEMA_VERSION,
             "content_hash": desired_hash,
             "dense_model": self.dense_encoder.model_name,
             "dense_dimension": self.dense_encoder.dimension,
             "dense_vector_name": DENSE_VECTOR_NAME,
+            "title_dense_vector_name": (
+                TITLE_DENSE_VECTOR_NAME if self.chunking_manifest.get("separate_title_vector") else None
+            ),
             "sparse_vector_name": SPARSE_VECTOR_NAME,
             "document_count": len(documents),
             "chunk_count": len(chunks),
             "document_versions": sorted({document.version for document in documents}),
+            "chunking": self.chunking_manifest,
+            "overlap_chunk_count": sum(bool(chunk.overlap_characters) for chunk in chunks),
+            "maximum_chunk_characters": max(len(chunk.content) for chunk in chunks),
+            "average_chunk_characters": sum(len(chunk.content) for chunk in chunks) / len(chunks),
             "sparse_encoder": sparse_encoder.to_manifest(),
         }
+        vectors_config = {
+            DENSE_VECTOR_NAME: models.VectorParams(
+                size=self.dense_encoder.dimension,
+                distance=models.Distance.COSINE,
+            )
+        }
+        if self.chunking_manifest.get("separate_title_vector"):
+            vectors_config[TITLE_DENSE_VECTOR_NAME] = models.VectorParams(
+                size=self.dense_encoder.dimension,
+                distance=models.Distance.COSINE,
+            )
         self.client.create_collection(
             collection_name=collection_name,
-            vectors_config={
-                DENSE_VECTOR_NAME: models.VectorParams(
-                    size=self.dense_encoder.dimension,
-                    distance=models.Distance.COSINE,
-                )
-            },
+            vectors_config=vectors_config,
             sparse_vectors_config={SPARSE_VECTOR_NAME: models.SparseVectorParams()},
         )
         for field_name, field_schema in PAYLOAD_INDEXES.items():
@@ -409,25 +609,55 @@ class RunbookIndexBuilder:
                 field_schema=field_schema,
                 wait=True,
             )
-        texts = [f"{chunk.title}\n{chunk.content}" for chunk in chunks]
+        texts = [chunk.embedding_text for chunk in chunks]
         dense_vectors = self.dense_encoder.encode(texts)
+        title_dense_vectors = (
+            self.dense_encoder.encode([chunk.title for chunk in chunks])
+            if self.chunking_manifest.get("separate_title_vector")
+            else [None] * len(chunks)
+        )
         if len(dense_vectors) != len(chunks):
             raise ValueError("Dense encoder result count does not match Runbook chunks")
         points = []
-        for chunk, text, dense_vector in zip(chunks, texts, dense_vectors, strict=True):
+        for chunk, text, dense_vector, title_dense_vector in zip(
+            chunks,
+            texts,
+            dense_vectors,
+            title_dense_vectors,
+            strict=True,
+        ):
             if len(dense_vector) != self.dense_encoder.dimension:
                 raise ValueError("Dense encoder returned an unexpected vector dimension")
             sparse_vector = sparse_encoder.encode(text)
+            context_boost = float(self.chunking_manifest.get("context_term_boost", 1.0))
+            if context_boost > 1.0:
+                context_indices = {
+                    sparse_encoder.vocabulary[token]
+                    for token in _bm25_tokens("\n".join((chunk.title, *chunk.section_path)))
+                    if token in sparse_encoder.vocabulary
+                }
+                sparse_vector = SparseEncoding(
+                    indices=sparse_vector.indices,
+                    values=[
+                        value * context_boost if index in context_indices else value
+                        for index, value in zip(sparse_vector.indices, sparse_vector.values, strict=True)
+                    ],
+                )
+            vectors: dict[str, Any] = {
+                DENSE_VECTOR_NAME: dense_vector,
+                SPARSE_VECTOR_NAME: models.SparseVector(
+                    indices=sparse_vector.indices,
+                    values=sparse_vector.values,
+                ),
+            }
+            if title_dense_vector is not None:
+                if len(title_dense_vector) != self.dense_encoder.dimension:
+                    raise ValueError("Dense encoder returned an unexpected title vector dimension")
+                vectors[TITLE_DENSE_VECTOR_NAME] = title_dense_vector
             points.append(
                 models.PointStruct(
                     id=str(uuid5(NAMESPACE_URL, chunk.id)),
-                    vector={
-                        DENSE_VECTOR_NAME: dense_vector,
-                        SPARSE_VECTOR_NAME: models.SparseVector(
-                            indices=sparse_vector.indices,
-                            values=sparse_vector.values,
-                        ),
-                    },
+                    vector=vectors,
                     payload={
                         "kind": chunk.kind,
                         "document_id": chunk.document_id,
@@ -439,6 +669,10 @@ class RunbookIndexBuilder:
                         "source_path": chunk.source_path,
                         "citation": chunk.citation,
                         "position": chunk.position,
+                        "section_path": list(chunk.section_path),
+                        "start_character": chunk.start_character,
+                        "end_character": chunk.end_character,
+                        "overlap_characters": chunk.overlap_characters,
                         "tags": chunk.tags,
                     },
                 )
@@ -512,7 +746,13 @@ class RunbookIndexReadiness:
 class QdrantRunbookIndex:
     """Read-only runtime access to an alias prepared by RunbookIndexBuilder."""
 
-    def __init__(self, *, client: Any, alias: str, dense_encoder: DenseEncoder):
+    def __init__(
+        self,
+        *,
+        client: Any,
+        alias: str,
+        dense_encoder: DenseEncoder,
+    ):
         self.client = client
         self.alias = alias
         self.dense_encoder = dense_encoder
@@ -523,22 +763,57 @@ class QdrantRunbookIndex:
         *,
         filters: Mapping[str, str] | None = None,
         limit: int = 3,
+        expand_neighbors: bool = True,
+        neighbor_window: int = 1,
+        deduplicate_documents: bool = True,
     ) -> list[RunbookSearchResult]:
         if not query.strip():
             raise ValueError("Runbook query must not be empty")
         if limit < 1 or limit > 10:
             raise ValueError("Runbook search limit must be between 1 and 10")
+        if neighbor_window < 0 or neighbor_window > 2:
+            raise ValueError("Runbook neighbor window must be between 0 and 2")
         target = _alias_target(self.client, self.alias)
         if not target:
             raise RuntimeError("Offline Runbook index alias is missing")
-        manifest = read_manifest(self.client, self.alias, self.alias)
+        manifest = read_manifest(self.client, target, self.alias)
         if manifest is None:
             raise RuntimeError("Offline Runbook index manifest is missing")
         if int(manifest.get("dense_dimension", 0)) != self.dense_encoder.dimension:
             raise RuntimeError("Runtime dense encoder dimension does not match Runbook index")
         sparse_encoder = BM25SparseEncoder.from_manifest(dict(manifest["sparse_encoder"]))
-        sparse = sparse_encoder.encode(query)
-        dense = self.dense_encoder.encode([query])[0]
+        conditions = self._payload_conditions(filters)
+        ranked = self._hybrid_point_search(
+            target,
+            manifest,
+            query,
+            conditions,
+            sparse_encoder,
+            limit,
+            deduplicate_documents,
+        )
+        payloads = [dict(point.payload or {}) for point, _ in ranked]
+        expanded = self._expand_payloads(target, payloads, neighbor_window) if expand_neighbors else payloads
+        return [
+            RunbookSearchResult(
+                document_id=str(payload["document_id"]),
+                title=str(payload["title"]),
+                content=str(payload["content"]),
+                version=str(payload["version"]),
+                source=str(payload["source"]),
+                citation=str(payload["citation"]),
+                score=float(score),
+                tags={str(key): str(value) for key, value in dict(payload.get("tags", {})).items()},
+                chunk_id=str(payload.get("chunk_id", "")),
+                position=int(payload.get("position", 0)),
+                section_path=tuple(str(item) for item in payload.get("section_path", [])),
+                expanded_positions=tuple(int(item) for item in payload.get("expanded_positions", [])),
+            )
+            for (point, score), payload in zip(ranked, expanded, strict=True)
+        ]
+
+    @staticmethod
+    def _payload_conditions(filters: Mapping[str, str] | None) -> list[Any]:
         conditions = []
         for key, value in (filters or {}).items():
             payload_key = (
@@ -546,57 +821,152 @@ class QdrantRunbookIndex:
                 if key == "doc_type"
                 else key if key in {"kind", "document_id", "version"} else f"tags.{key}"
             )
-            conditions.append(
-                models.FieldCondition(key=payload_key, match=models.MatchValue(value=value))
-            )
+            conditions.append(models.FieldCondition(key=payload_key, match=models.MatchValue(value=value)))
+        return conditions
+
+    def _hybrid_point_search(
+        self,
+        target: str,
+        manifest: Mapping[str, Any],
+        query: str,
+        conditions: Sequence[Any],
+        sparse_encoder: BM25SparseEncoder,
+        limit: int,
+        deduplicate_documents: bool,
+    ) -> list[tuple[Any, float]]:
+        sparse = sparse_encoder.encode(query)
+        dense = self.dense_encoder.encode([query])[0]
         candidate_limit = max(limit * 4, 12)
-        query_filter = models.Filter(must=conditions)
+        query_filter = models.Filter(must=list(conditions))
+        prefetch = []
         if sparse.indices:
+            prefetch.append(
+                models.Prefetch(
+                    query=models.SparseVector(indices=sparse.indices, values=sparse.values),
+                    using=SPARSE_VECTOR_NAME,
+                    limit=candidate_limit,
+                    filter=query_filter,
+                )
+            )
+        prefetch.append(
+            models.Prefetch(
+                query=dense,
+                using=DENSE_VECTOR_NAME,
+                limit=candidate_limit,
+                filter=query_filter,
+            )
+        )
+        if manifest.get("title_dense_vector_name") == TITLE_DENSE_VECTOR_NAME:
+            prefetch.append(
+                models.Prefetch(
+                    query=dense,
+                    using=TITLE_DENSE_VECTOR_NAME,
+                    limit=candidate_limit,
+                    filter=query_filter,
+                )
+            )
+        if len(prefetch) > 1:
             response = self.client.query_points(
-                collection_name=self.alias,
-                prefetch=[
-                    models.Prefetch(
-                        query=models.SparseVector(indices=sparse.indices, values=sparse.values),
-                        using=SPARSE_VECTOR_NAME,
-                        limit=candidate_limit,
-                        filter=query_filter,
-                    ),
-                    models.Prefetch(
-                        query=dense,
-                        using=DENSE_VECTOR_NAME,
-                        limit=candidate_limit,
-                        filter=query_filter,
-                    ),
-                ],
+                collection_name=target,
+                prefetch=prefetch,
                 query=models.RrfQuery(rrf=models.Rrf()),
-                limit=limit,
+                limit=candidate_limit if deduplicate_documents else limit,
                 with_payload=True,
             )
         else:
             response = self.client.query_points(
-                collection_name=self.alias,
+                collection_name=target,
                 query=dense,
                 using=DENSE_VECTOR_NAME,
                 query_filter=query_filter,
-                limit=limit,
+                limit=candidate_limit if deduplicate_documents else limit,
                 with_payload=True,
             )
-        results = []
+        if not deduplicate_documents:
+            return [(point, float(point.score)) for point in response.points[:limit]]
+
+        grouped: dict[str, list[Any]] = {}
+        document_scores: dict[str, float] = {}
         for point in response.points:
+            document_id = str(dict(point.payload or {}).get("document_id", ""))
+            grouped.setdefault(document_id, []).append(point)
+            document_scores.setdefault(document_id, float(point.score))
+
+        query_tokens = set(_bm25_tokens(query))
+
+        def chunk_relevance(point: Any) -> tuple[float, float]:
             payload = dict(point.payload or {})
-            results.append(
-                RunbookSearchResult(
-                    document_id=str(payload["document_id"]),
-                    title=str(payload["title"]),
-                    content=str(payload["content"]),
-                    version=str(payload["version"]),
-                    source=str(payload["source"]),
-                    citation=str(payload["citation"]),
-                    score=float(point.score),
-                    tags={str(key): str(value) for key, value in dict(payload.get("tags", {})).items()},
-                )
+            section_text = " ".join(str(value) for value in payload.get("section_path", []))
+            chunk_tokens = set(_bm25_tokens(f"{section_text}\n{payload.get('content', '')}"))
+            lexical_score = sum(
+                sparse_encoder.idf.get(token, 0.0)
+                for token in query_tokens.intersection(chunk_tokens)
             )
-        return results
+            return lexical_score, float(point.score)
+
+        selected = []
+        for document_id, points in grouped.items():
+            selected.append((max(points, key=chunk_relevance), document_scores[document_id]))
+            if len(selected) >= limit:
+                break
+        return selected
+
+    def _expand_payloads(
+        self,
+        collection_name: str,
+        payloads: Sequence[dict[str, Any]],
+        neighbor_window: int,
+    ) -> list[dict[str, Any]]:
+        if neighbor_window == 0 or not payloads:
+            return [dict(payload) for payload in payloads]
+
+        requested_ids: set[str] = set()
+        for payload in payloads:
+            document_id = str(payload.get("document_id", ""))
+            position = int(payload.get("position", 0))
+            for adjacent in range(max(position - neighbor_window, 1), position + neighbor_window + 1):
+                requested_ids.add(str(uuid5(NAMESPACE_URL, f"{document_id}#chunk-{adjacent}")))
+        records = self.client.retrieve(
+            collection_name=collection_name,
+            ids=sorted(requested_ids),
+            with_payload=True,
+            with_vectors=False,
+        )
+        by_document_position = {
+            (str(record.payload.get("document_id", "")), int(record.payload.get("position", 0))): dict(record.payload)
+            for record in records
+            if record.payload
+        }
+
+        expanded: list[dict[str, Any]] = []
+        for payload in payloads:
+            item = dict(payload)
+            document_id = str(item.get("document_id", ""))
+            position = int(item.get("position", 0))
+            section_path = tuple(str(value) for value in item.get("section_path", []))
+            neighbors = []
+            for adjacent in range(max(position - neighbor_window, 1), position + neighbor_window + 1):
+                candidate = by_document_position.get((document_id, adjacent))
+                if candidate is None:
+                    continue
+                candidate_section = tuple(str(value) for value in candidate.get("section_path", []))
+                if candidate_section != section_path:
+                    continue
+                neighbors.append(candidate)
+            neighbors.sort(key=lambda value: int(value.get("position", 0)))
+            if neighbors:
+                positions = [int(value["position"]) for value in neighbors]
+                item["content"] = _merge_overlapping_texts(
+                    [str(value.get("content", "")) for value in neighbors]
+                )
+                item["expanded_positions"] = positions
+                item["citation"] = (
+                    f"{item['source_path']}#chunk-{positions[0]}"
+                    if len(positions) == 1
+                    else f"{item['source_path']}#chunk-{positions[0]}..chunk-{positions[-1]}"
+                )
+            expanded.append(item)
+        return expanded
 
 
 class BgeM3DenseEncoder:

@@ -23,7 +23,7 @@ from app.tool_registry import (
 )
 
 
-CHECKPOINT_FORMAT = "experimentops-governed-iql"
+CHECKPOINT_FORMAT = "forensics-governed-iql"
 CHECKPOINT_FORMAT_VERSION = 2
 STATE_SCHEMA_VERSION = "governed-agent-state-v1"
 ACTION_SCHEMA_VERSION = "capability-resolved-tools-v1"

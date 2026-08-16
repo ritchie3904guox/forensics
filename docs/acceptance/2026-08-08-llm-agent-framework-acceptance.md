@@ -1,8 +1,8 @@
-# ExperimentOps LLM Agent 框架功能验收
+# Forensics LLM Agent 框架功能验收
 
 ## 1. 验收范围
 
-本记录对应重构计划 Step 14，验收源基线为分支 `codex/experiment-ops-agent` 的 `1177268`。验收对象是框架功能、安全停止语义和外部依赖边界，不是模型准确率、策略优越性或成本 benchmark。
+本记录对应重构计划 Step 14，验收源基线为分支 `codex/forensics` 的 `1177268`。验收对象是框架功能、安全停止语义和外部依赖边界，不是模型准确率、策略优越性或成本 benchmark。
 
 本次没有训练 SFT、DPO 或 IQL，没有生成新评测数据，也没有更新旧 `evaluation_baseline.json`。真实 DeepSeek 仅用于验证一次端到端调查能通过结构化 Planner、工具执行、Finalizer、Evidence Gate 和持久化 API 链路。
 
@@ -37,7 +37,7 @@
 真实模型验收位于 `backend/tests/test_deepseek_acceptance.py`，默认没有 `DEEPSEEK_ACCEPTANCE_API_KEY` 时跳过，避免普通回归意外产生外部费用。显式验收从仓库根目录执行：
 
 ```powershell
-cd D:\python-projects\research-copilot\backend
+cd D:\python-projects\forensics\backend
 $line = Get-Content ..\.env |
   Where-Object { $_ -match '^\s*LLM_API_KEY\s*=' } |
   Select-Object -First 1
@@ -83,7 +83,7 @@ DeepSeek 的 `json_object` 模式只保证输出 JSON，不会自动获知 Pydan
 启动并验收真实 Qdrant：
 
 ```powershell
-cd D:\python-projects\research-copilot
+cd D:\python-projects\forensics
 docker compose up -d qdrant
 cd backend
 $env:QDRANT_TEST_URL = 'http://127.0.0.1:6333'
@@ -95,7 +95,7 @@ $env:PYTHONPATH = "$repoRoot;$PWD"
 运行默认全量回归：
 
 ```powershell
-cd D:\python-projects\research-copilot\backend
+cd D:\python-projects\forensics\backend
 $env:QDRANT_TEST_URL = 'http://127.0.0.1:6333'
 Remove-Item Env:DEEPSEEK_ACCEPTANCE_API_KEY -ErrorAction SilentlyContinue
 $repoRoot = (Resolve-Path ..).Path
@@ -107,7 +107,7 @@ $env:PYTHONPATH = "$repoRoot;$PWD"
 校验 Compose：
 
 ```powershell
-cd D:\python-projects\research-copilot
+cd D:\python-projects\forensics
 docker compose config --quiet
 docker compose --env-file deploy/single-vm/env.example `
   -f deploy/single-vm/compose.yml config --quiet

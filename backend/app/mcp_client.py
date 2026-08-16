@@ -238,7 +238,7 @@ class MCPClient:
             {
                 "protocolVersion": settings.mcp_protocol_version,
                 "capabilities": {},
-                "clientInfo": {"name": "research-copilot-runtime", "version": settings.app_version},
+                "clientInfo": {"name": "forensics-runtime", "version": settings.app_version},
             },
             timeout=self.config.initialize_timeout_seconds,
         )

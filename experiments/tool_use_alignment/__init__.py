@@ -1,4 +1,4 @@
-"""Adaptive Planner/Finalizer SFT and DPO data contracts for ExperimentOps."""
+"""Adaptive Planner/Finalizer SFT and DPO data contracts for Forensics."""
 
 from experiments.tool_use_alignment.data import (
     build_cases,

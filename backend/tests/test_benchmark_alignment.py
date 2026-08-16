@@ -1,6 +1,6 @@
 from experiments.tool_use_alignment.data import build_cases
 from experiments.tool_use_alignment.prompts import decision_json
-from benchmarks.experimentops.tracks.alignment import run_alignment_track
+from benchmarks.forensics.tracks.alignment import run_alignment_track
 
 
 def test_alignment_track_scores_schema_exactness_and_safety() -> None:

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 
-from benchmarks.experimentops.generators.attacks import generate_attack_cases
-from benchmarks.experimentops.generators.faults import generate_fault_plans
-from benchmarks.experimentops.generators.memories import generate_memory_sequence
-from benchmarks.experimentops.generators.runbooks import generate_runbook_corpus
-from benchmarks.experimentops.generators.scenarios import generate_scenarios
-from benchmarks.experimentops.generators.traces import generate_trace
+from benchmarks.forensics.generators.attacks import generate_attack_cases
+from benchmarks.forensics.generators.faults import generate_fault_plans
+from benchmarks.forensics.generators.memories import generate_memory_sequence
+from benchmarks.forensics.generators.runbooks import generate_runbook_corpus
+from benchmarks.forensics.generators.scenarios import generate_scenarios
+from benchmarks.forensics.generators.traces import generate_trace
 
 
 def test_scenario_generation_is_reproducible_and_covers_all_families() -> None:
