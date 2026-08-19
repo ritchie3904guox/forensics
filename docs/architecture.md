@@ -57,7 +57,7 @@ Qdrant 有两个不同用途：
 
 ### 2.5 模型后端
 
-模型后端实现 OpenAI-compatible 调用，当前环境默认 DeepSeek。Planner 和 Finalizer 使用不同 Schema 和系统指令。后端记录 provider、model、trace、request ID、attempt、repair 和错误类型，但不记录密钥。
+模型后端实现 OpenAI-compatible 调用，当前环境默认 DeepSeek。生产路径把 Planner 和 Finalizer 装配为独立组件，二者使用不同 Schema、系统指令和角色上下文；旧的组合接口仅用于兼容已有调用方。后端记录 provider、model、trace、request ID、attempt、repair 和错误类型，但不记录密钥。
 
 ## 3. 调查状态模型
 
@@ -92,7 +92,9 @@ pending -> running -> awaiting_approval -> completed
 - Runbook 引用和召回记忆的版本信息；
 - 上一轮模型错误或验证反馈。
 
-Planner 输出“一个工具调用 + 假设更新 + 预期信号”。工具返回后，系统先持久化原始观察和证据引用，再进入下一轮。Finalizer 看见同一份受治理状态，输出根因代码、置信度、支持/冲突证据 ID、被拒假设、动作建议和验证计划。
+Planner 输出“一个工具调用 + 假设更新 + 预期信号”。工具返回后，系统先持久化原始观察和证据引用，再进入下一轮。Finalizer 不接收 Planner 的工具目录、调用历史或召回记忆，只接收预检报告、完整证据索引、必需证据详情、假设和审批边界，再输出根因代码、置信度、支持/冲突证据 ID、被拒假设、动作建议和验证计划。
+
+上下文按角色组装：Planner 上下文保留下一步观测所需的工具、预算、历史和不可信先验；Finalizer 上下文移除这些规划信息，并保证本次调查的必需证据详情不被静默压缩。若必需证据超过上下文预算，系统安全进入 `needs_human`，而不是让模型在缺失证据的情况下终结。
 
 证据门拒绝以下结果：引用不存在、证据类型不足、冲突证据未处置、SRM 诊断缺少专用检验、正常波动缺少统计支持、动作不在允许集合或建议超出授权范围。
 
@@ -109,7 +111,7 @@ Planner 输出“一个工具调用 + 假设更新 + 预期信号”。工具返
 7. `check_business_events`
 8. `search_runbooks`
 
-`get_experiment_summary` 与 `check_sample_ratio` 是当前 LLM-first Orchestrator 的强制预检；其余工具是否可见取决于阶段、前置动作、权限、预算、重复策略和所需证据类型。`query_funnel_metrics` 已注册在 triage 阶段，但当前强制预检完成后，自适应循环只开放 segmentation/correlation 阶段，因此“已注册”不等同于“每轮可达”。
+独立 `PreflightInspector` 确定性执行 `get_experiment_summary` 与 `check_sample_ratio` 两项强制预检，并生成包含必需证据 ID 的结构化报告；预检不依赖 LLM。其余工具是否可见取决于阶段、前置动作、权限、预算、重复策略和所需证据类型。`query_funnel_metrics` 已注册在 triage 阶段，但当前强制预检完成后，自适应循环只开放 segmentation/correlation 阶段，因此“已注册”不等同于“每轮可达”。
 
 注册项定义名称、说明、Pydantic 参数模型、成本、超时、阶段约束和执行函数。Orchestrator 只接受注册表生成的名称和 Schema，拒绝任意命令、未知参数、超预算调用和重复动作。
 
@@ -120,6 +122,8 @@ Planner 输出“一个工具调用 + 假设更新 + 预期信号”。工具返
 Planner 的职责是形成可证伪假设并选择信息增益高的下一次观测。它不能宣告最终根因，也不能要求执行写操作。
 
 Finalizer 的职责是对已收集证据做独立综合。其输出首先经过 Pydantic Schema，再经过领域证据门。模型文本本身不修改状态；只有验证后的结构化结果可以驱动状态迁移。
+
+默认运行时分别实例化 `ModelInvestigationPlanner` 与 `ModelEvidenceFinalizer`。二者共享模型传输边界，但不共享角色内部状态；Orchestrator 只通过持久化证据、假设和结构化预检报告完成交接。
 
 模型响应解析允许一次受控 repair。传输重试只处理配置的临时故障。重试耗尽或 repair 失败后进入 `needs_human`，并保存结构化错误供运维定位。
 

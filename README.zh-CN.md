@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Forensics 是面向在线实验事故的可审计、LLM-first 调查服务。Planner 在受治理的只读工具目录中自适应选择下一次观测，系统持久化证据与假设，独立 Finalizer 再决定提出受控动作建议，还是安全进入 `needs_human`。生产路径要求模型可用且离线 Runbook 索引已通过校验；模型或证据失败不会悄悄切换成启发式诊断。FastAPI 同时提供 API、Prometheus 指标和内置的角色化调查控制台。
+Forensics 是面向在线实验事故的可审计、LLM-first 调查服务。确定性 PreflightInspector 完成强制预检，独立 Planner 在受治理的只读工具目录中自适应选择下一次观测，系统持久化证据与假设，独立 Finalizer 再决定提出受控动作建议，还是安全进入 `needs_human`。Planner 与 Finalizer 分别接收按角色裁剪的上下文，Finalizer 的必需证据不会被静默省略。生产路径要求模型可用且离线 Runbook 索引已通过校验；模型或证据失败不会悄悄切换成启发式诊断。FastAPI 同时提供 API、Prometheus 指标和内置的角色化调查控制台。
 
 ## 解决的问题
 
@@ -18,7 +18,8 @@ Forensics 是面向在线实验事故的可审计、LLM-first 调查服务。Pla
 ## 运行时闭环
 
 ```text
-告警 -> 持久化 Outbox -> Celery Worker -> 预检与上下文
+告警 -> 持久化 Outbox -> Celery Worker -> 确定性 PreflightInspector
+     -> Planner 角色上下文
      -> LLM Planner -> 一个注册的只读工具 -> 持久化 Checkpoint
      -> 证据账本
      -> 更新假设 -> 在预算内继续

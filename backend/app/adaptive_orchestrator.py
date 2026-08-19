@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Literal, Protocol
+from dataclasses import dataclass
+from typing import Any, Callable, Literal, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -106,39 +107,69 @@ class CheckpointPersistenceError(RuntimeError):
     """Signal that durable state was not committed and the job must be retried."""
 
 
-class PlannerFinalizer(Protocol):
+class InvestigationPlanner(Protocol):
     def plan(self, **kwargs: Any) -> PlannerDecision: ...
 
+
+class EvidenceFinalizer(Protocol):
     def finalize(self, **kwargs: Any) -> FinalizerDecision: ...
 
 
-class ModelPlannerFinalizer:
-    """Structured Planner/Finalizer facade over the required model backend."""
+class PlannerFinalizer(InvestigationPlanner, EvidenceFinalizer, Protocol):
+    """Compatibility protocol for callers that still provide both roles together."""
 
-    def __init__(self, backend: ModelBackend):
+
+@dataclass
+class _ModelRoleState:
+    decision_sequence: int = 0
+    last_trace: Any | None = None
+    trace_scope: str = "investigation"
+
+
+class _ModelRoleClient:
+    def __init__(self, backend: ModelBackend, *, state: _ModelRoleState | None = None):
         self.backend = backend
-        self._decision_sequence = 0
-        self._last_trace: Any | None = None
-        self._trace_scope = "investigation"
+        self._state = state or _ModelRoleState()
+
+    def _next_trace_id(self, role: str) -> str:
+        self._state.decision_sequence += 1
+        return f"{self._state.trace_scope}:{role}:{self._state.decision_sequence}"
 
     def set_trace_scope(self, trace_scope: str) -> None:
-        self._trace_scope = trace_scope
-        self._decision_sequence = 0
+        self._state.trace_scope = trace_scope
+        self._state.decision_sequence = 0
+        self._state.last_trace = None
 
     def restore_decision_sequence(self, decision_sequence: int) -> None:
         """Continue trace numbering after a durable runtime checkpoint."""
-        self._decision_sequence = max(self._decision_sequence, decision_sequence)
+        self._state.decision_sequence = max(self._state.decision_sequence, decision_sequence)
+
+    def model_metadata(self) -> dict[str, Any]:
+        if self._state.last_trace is None:
+            return {}
+        return {
+            "provider": self._state.last_trace.provider,
+            "model": self._state.last_trace.model,
+            "trace_id": self._state.last_trace.trace_id,
+            "attempt_count": self._state.last_trace.attempt_count,
+            "request_ids": tuple(self._state.last_trace.request_ids),
+            "repair_attempted": self._state.last_trace.repair_attempted,
+            "error_type": self._state.last_trace.error_type,
+        }
+
+
+class ModelInvestigationPlanner(_ModelRoleClient):
+    """Model-backed role that selects observations and maintains hypotheses."""
 
     def plan(
         self,
         *,
         context_snapshot: dict[str, Any],
     ) -> PlannerDecision:
-        self._decision_sequence += 1
         try:
             response = self.backend.complete_json(
                 ModelRequest(
-                    trace_id=f"{self._trace_scope}:planner:{self._decision_sequence}",
+                    trace_id=self._next_trace_id("planner"),
                     response_model=PlannerDecision,
                     messages=[
                         {
@@ -166,21 +197,24 @@ class ModelPlannerFinalizer:
                 )
             )
         except Exception as exc:
-            self._last_trace = getattr(exc, "trace", None)
+            self._state.last_trace = getattr(exc, "trace", None)
             raise
-        self._last_trace = response.trace
+        self._state.last_trace = response.trace
         return response.output
+
+
+class ModelEvidenceFinalizer(_ModelRoleClient):
+    """Model-backed role that concludes only from the persisted evidence ledger."""
 
     def finalize(
         self,
         *,
         context_snapshot: dict[str, Any],
     ) -> FinalizerDecision:
-        self._decision_sequence += 1
         try:
             response = self.backend.complete_json(
                 ModelRequest(
-                    trace_id=f"{self._trace_scope}:finalizer:{self._decision_sequence}",
+                    trace_id=self._next_trace_id("finalizer"),
                     response_model=FinalizerDecision,
                     messages=[
                         {
@@ -207,23 +241,70 @@ class ModelPlannerFinalizer:
                 )
             )
         except Exception as exc:
-            self._last_trace = getattr(exc, "trace", None)
+            self._state.last_trace = getattr(exc, "trace", None)
             raise
-        self._last_trace = response.trace
+        self._state.last_trace = response.trace
         return response.output
 
+
+class ModelPlannerFinalizer:
+    """Compatibility facade backed by the two independent model roles."""
+
+    def __init__(self, backend: ModelBackend):
+        self.backend = backend
+        shared_state = _ModelRoleState()
+        self.planner = ModelInvestigationPlanner(backend, state=shared_state)
+        self.finalizer = ModelEvidenceFinalizer(backend, state=shared_state)
+
+    def set_trace_scope(self, trace_scope: str) -> None:
+        self.planner.set_trace_scope(trace_scope)
+
+    def restore_decision_sequence(self, decision_sequence: int) -> None:
+        self.planner.restore_decision_sequence(decision_sequence)
+
+    def plan(self, **kwargs: Any) -> PlannerDecision:
+        return self.planner.plan(**kwargs)
+
+    def finalize(self, **kwargs: Any) -> FinalizerDecision:
+        return self.finalizer.finalize(**kwargs)
+
     def model_metadata(self) -> dict[str, Any]:
-        if self._last_trace is None:
-            return {}
-        return {
-            "provider": self._last_trace.provider,
-            "model": self._last_trace.model,
-            "trace_id": self._last_trace.trace_id,
-            "attempt_count": self._last_trace.attempt_count,
-            "request_ids": tuple(self._last_trace.request_ids),
-            "repair_attempted": self._last_trace.repair_attempted,
-            "error_type": self._last_trace.error_type,
-        }
+        return self.planner.model_metadata()
+
+
+@dataclass(frozen=True)
+class PreflightCheck:
+    phase: InvestigationAuditPhase
+    tool_name: str
+    arguments: dict[str, Any]
+
+
+class PreflightReport(StrictContract):
+    completed_actions: list[str]
+    mandatory_evidence_ids: list[str]
+
+
+class PreflightInspector:
+    """Defines and validates the deterministic checks required before model planning."""
+
+    checks = (
+        PreflightCheck(InvestigationAuditPhase.TRIAGE, "get_experiment_summary", {}),
+        PreflightCheck(InvestigationAuditPhase.DATA_QUALITY, "check_sample_ratio", {}),
+    )
+
+    def pending_checks(self, steps: Sequence[InvestigationStep]) -> tuple[PreflightCheck, ...]:
+        completed = {step.action for step in steps}
+        return tuple(check for check in self.checks if check.tool_name not in completed)
+
+    def report(self, steps: Sequence[InvestigationStep]) -> PreflightReport:
+        by_action = {step.action: step for step in steps}
+        missing = [check.tool_name for check in self.checks if check.tool_name not in by_action]
+        if missing:
+            raise ValueError(f"Mandatory preflight checks are incomplete: {', '.join(missing)}")
+        return PreflightReport(
+            completed_actions=[check.tool_name for check in self.checks],
+            mandatory_evidence_ids=[by_action[check.tool_name].evidence_id for check in self.checks],
+        )
 
 
 class EvidenceGateError(ValueError):
@@ -294,15 +375,25 @@ _APPROVAL_REQUIRED_ACTIONS = frozenset({"rollback_release", "pause_variant"})
 class AdaptiveInvestigationOrchestrator:
     def __init__(
         self,
-        planner_finalizer: PlannerFinalizer,
+        planner: InvestigationPlanner | None = None,
         *,
+        planner_finalizer: PlannerFinalizer | None = None,
+        finalizer: EvidenceFinalizer | None = None,
+        preflight_inspector: PreflightInspector | None = None,
         budget: float = 12.0,
         max_steps: int = 10,
         registry: ToolRegistry | None = None,
         context_assembler: ContextAssembler | None = None,
         knowledge_index: Any | None = None,
     ):
-        self.planner_finalizer = planner_finalizer
+        if planner is not None and planner_finalizer is not None:
+            raise TypeError("Provide planner or planner_finalizer, not both")
+        planner = planner if planner is not None else planner_finalizer
+        if planner is None:
+            raise TypeError("An InvestigationPlanner is required")
+        self.planner = planner
+        self.finalizer = finalizer or self._combined_finalizer(planner)
+        self.preflight_inspector = preflight_inspector or PreflightInspector()
         self.initial_budget = budget
         self.max_steps = max_steps
         self.registry = registry or default_tool_registry()
@@ -311,6 +402,26 @@ class AdaptiveInvestigationOrchestrator:
         self.evidence_gate = EvidenceGate()
         self.context_assembler = context_assembler or ContextAssembler()
         self.knowledge_index = knowledge_index
+
+    @staticmethod
+    def _combined_finalizer(planner: InvestigationPlanner) -> EvidenceFinalizer:
+        if not callable(getattr(planner, "finalize", None)):
+            raise TypeError("A separate EvidenceFinalizer is required for a planner-only component")
+        return planner  # type: ignore[return-value]
+
+    def _restore_model_sequences(
+        self,
+        model_decisions: Sequence[InvestigationModelDecision],
+    ) -> None:
+        restored: set[int] = set()
+        for component in (self.planner, self.finalizer):
+            identity = id(component)
+            if identity in restored:
+                continue
+            restored.add(identity)
+            restore = getattr(component, "restore_decision_sequence", None)
+            if callable(restore):
+                restore(len(model_decisions))
 
     def run(
         self,
@@ -369,22 +480,15 @@ class AdaptiveInvestigationOrchestrator:
                     hypotheses=hypotheses,
                 )
 
-        restore_model_sequence = getattr(self.planner_finalizer, "restore_decision_sequence", None)
-        if callable(restore_model_sequence):
-            restore_model_sequence(len(model_decisions))
+        self._restore_model_sequences(model_decisions)
 
         try:
-            for phase, tool_name in (
-                (InvestigationAuditPhase.TRIAGE, "get_experiment_summary"),
-                (InvestigationAuditPhase.DATA_QUALITY, "check_sample_ratio"),
-            ):
-                if tool_name in {step.action for step in steps}:
-                    continue
+            for check in self.preflight_inspector.pending_checks(steps):
                 budget = self._invoke(
                     gateway=gateway,
-                    phase=phase,
-                    tool_name=tool_name,
-                    arguments={},
+                    phase=check.phase,
+                    tool_name=check.tool_name,
+                    arguments=check.arguments,
                     budget=budget,
                     steps=steps,
                     evidence=evidence,
@@ -405,6 +509,7 @@ class AdaptiveInvestigationOrchestrator:
                     recalled_memories,
                     checkpoint_callback,
                 )
+            preflight_report = self.preflight_inspector.report(steps)
 
             if restored is not None and restored.stage.startswith("finalizer"):
                 return self._finalize(
@@ -425,7 +530,7 @@ class AdaptiveInvestigationOrchestrator:
             while len(steps) < self.max_steps:
                 if pending_planner is None:
                     available = self._adaptive_tools(budget, steps, history)
-                    planner_context = self._assemble_context(
+                    planner_context = self._assemble_planner_context(
                         reasoning_phase=InvestigationReasoningPhase.ADAPTIVE_INVESTIGATION,
                         budget=budget,
                         steps=steps,
@@ -435,6 +540,7 @@ class AdaptiveInvestigationOrchestrator:
                         available_tools=tuple(spec.prompt_payload() for spec in available),
                         recalled_memories=recalled_memories,
                         rejected_tool_calls=rejected_tool_calls,
+                        preflight_report=preflight_report,
                     )
                     context_snapshots.append(
                         self._context_audit(
@@ -443,13 +549,17 @@ class AdaptiveInvestigationOrchestrator:
                             decision_sequence=len(model_decisions) + 1,
                         )
                     )
-                    decision = self.planner_finalizer.plan(
+                    decision = self.planner.plan(
                         context_snapshot=planner_context.payload,
                     )
                     if not isinstance(decision, PlannerDecision):
                         decision = PlannerDecision.model_validate(decision)
                     model_decisions.append(
-                        self._planner_audit(decision, len(model_decisions) + 1, self._model_metadata())
+                        self._planner_audit(
+                            decision,
+                            len(model_decisions) + 1,
+                            self._model_metadata(self.planner),
+                        )
                     )
                     for update in decision.hypothesis_updates:
                         self._validate_hypothesis_update(update, evidence)
@@ -560,7 +670,7 @@ class AdaptiveInvestigationOrchestrator:
             raise
         except Exception as exc:
             gate_failure = isinstance(exc, EvidenceGateError)
-            failure_metadata = self._model_metadata()
+            failure_metadata = self._failure_model_metadata()
             if failure_metadata:
                 model_decisions.append(
                     InvestigationModelDecision(
@@ -629,7 +739,7 @@ class AdaptiveInvestigationOrchestrator:
     ) -> InvestigationResult:
         while len(rejected_finalizations) < 2:
             if pending_finalizer is None:
-                finalizer_context = self._assemble_context(
+                finalizer_context = self._assemble_finalizer_context(
                     reasoning_phase=InvestigationReasoningPhase.SYNTHESIS,
                     budget=budget,
                     steps=steps,
@@ -640,6 +750,7 @@ class AdaptiveInvestigationOrchestrator:
                     recalled_memories=recalled_memories,
                     rejected_tool_calls=rejected_tool_calls,
                     rejected_finalizations=tuple(rejected_finalizations),
+                    preflight_report=self.preflight_inspector.report(steps),
                 )
                 context_snapshots.append(
                     self._context_audit(
@@ -648,13 +759,17 @@ class AdaptiveInvestigationOrchestrator:
                         decision_sequence=len(model_decisions) + 1,
                     )
                 )
-                finalizer = self.planner_finalizer.finalize(
+                finalizer = self.finalizer.finalize(
                     context_snapshot=finalizer_context.payload,
                 )
                 if not isinstance(finalizer, FinalizerDecision):
                     finalizer = FinalizerDecision.model_validate(finalizer)
                 model_decisions.append(
-                    self._finalizer_audit(finalizer, len(model_decisions) + 1, self._model_metadata())
+                    self._finalizer_audit(
+                        finalizer,
+                        len(model_decisions) + 1,
+                        self._model_metadata(self.finalizer),
+                    )
                 )
                 pending_finalizer = finalizer
                 self._emit_checkpoint(
@@ -986,7 +1101,7 @@ class AdaptiveInvestigationOrchestrator:
             ),
         )
 
-    def _assemble_context(
+    def _assemble_planner_context(
         self,
         *,
         reasoning_phase: InvestigationReasoningPhase,
@@ -998,9 +1113,10 @@ class AdaptiveInvestigationOrchestrator:
         available_tools: tuple[dict[str, Any], ...],
         recalled_memories: tuple[tuple[str, str], ...],
         rejected_tool_calls: list[dict[str, Any]],
+        preflight_report: PreflightReport,
         rejected_finalizations: tuple[dict[str, str], ...] = (),
     ) -> AssembledContextSnapshot:
-        return self.context_assembler.assemble(
+        return self.context_assembler.assemble_planner(
             agent_state=self._state_payload(
                 reasoning_phase,
                 budget,
@@ -1018,6 +1134,43 @@ class AdaptiveInvestigationOrchestrator:
                 "status": "not_requested",
                 "required_actions": sorted(_APPROVAL_REQUIRED_ACTIONS),
             },
+            preflight_report=preflight_report.model_dump(mode="json"),
+        )
+
+    def _assemble_finalizer_context(
+        self,
+        *,
+        reasoning_phase: InvestigationReasoningPhase,
+        budget: float,
+        steps: list[InvestigationStep],
+        evidence: list[AgentEvidence],
+        history: list[ToolCallRecord],
+        hypotheses: dict[str, HypothesisUpdate],
+        available_tools: tuple[dict[str, Any], ...],
+        recalled_memories: tuple[tuple[str, str], ...],
+        rejected_tool_calls: list[dict[str, Any]],
+        preflight_report: PreflightReport,
+        rejected_finalizations: tuple[dict[str, str], ...] = (),
+    ) -> AssembledContextSnapshot:
+        del available_tools, recalled_memories, rejected_tool_calls
+        return self.context_assembler.assemble_finalizer(
+            agent_state=self._state_payload(
+                reasoning_phase,
+                budget,
+                steps,
+                history,
+                [],
+                rejected_finalizations,
+            ),
+            evidence=tuple(evidence),
+            hypotheses=tuple(hypotheses.values()),
+            steps=tuple(steps),
+            approval_state={
+                "status": "not_requested",
+                "required_actions": sorted(_APPROVAL_REQUIRED_ACTIONS),
+            },
+            preflight_report=preflight_report.model_dump(mode="json"),
+            required_evidence_ids=tuple(item.id for item in evidence),
         )
 
     @staticmethod
@@ -1069,9 +1222,13 @@ class AdaptiveInvestigationOrchestrator:
             **metadata,
         )
 
-    def _model_metadata(self) -> dict[str, Any]:
-        getter = getattr(self.planner_finalizer, "model_metadata", None)
+    @staticmethod
+    def _model_metadata(component: object) -> dict[str, Any]:
+        getter = getattr(component, "model_metadata", None)
         return dict(getter()) if callable(getter) else {}
+
+    def _failure_model_metadata(self) -> dict[str, Any]:
+        return self._model_metadata(self.finalizer) or self._model_metadata(self.planner)
 
     @staticmethod
     def _hypothesis_audit(

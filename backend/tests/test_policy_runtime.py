@@ -5,7 +5,13 @@ from pathlib import Path
 
 import torch
 
-from app.adaptive_orchestrator import FinalizerDecision, PlannerDecision, PlannerToolCall
+from app.adaptive_orchestrator import (
+    FinalizerDecision,
+    ModelEvidenceFinalizer,
+    ModelInvestigationPlanner,
+    PlannerDecision,
+    PlannerToolCall,
+)
 from app.agentic_rl import DiagnosticAction, IQLPolicy
 from app.experiment_domain import ScenarioType
 from app.model_backend import ModelStructureError, ModelTrace
@@ -88,13 +94,17 @@ def test_model_backend_structure_failure_enters_needs_human_after_preflight() ->
                 ),
             )
 
-    result = InvestigationPolicyRouter(model_backend=FailingBackend()).run("llm", scenario)
+    router = InvestigationPolicyRouter(model_backend=FailingBackend())
+    result = router.run("llm", scenario)
 
     assert result.status == "needs_human"
     assert result.policy_used == "llm"
     assert result.root_cause == ""
     assert [step.action for step in result.steps] == ["get_experiment_summary", "check_sample_ratio"]
     assert "structured validation" in result.degradation_reason.lower()
+    assert isinstance(router.llm_planner, ModelInvestigationPlanner)
+    assert isinstance(router.llm_finalizer, ModelEvidenceFinalizer)
+    assert router.llm_planner is not router.llm_finalizer
 
 
 def test_router_uses_adaptive_planner_arguments_and_finalizer_citations() -> None:

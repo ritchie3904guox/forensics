@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Forensics is an auditable, LLM-first investigation service for online-experiment incidents. A planner chooses the next read-only observation from a governed tool registry, the system records evidence and hypotheses, and a separate finalizer either proposes a guarded action or returns `needs_human`. The production path requires an available model and a validated offline Runbook index; model or evidence failures never silently switch to a heuristic diagnosis. FastAPI exposes the API, Prometheus metrics, and a built-in role-aware investigation console.
+Forensics is an auditable, LLM-first investigation service for online-experiment incidents. A deterministic preflight inspector performs mandatory checks, an independent planner chooses the next read-only observation from a governed tool registry, and an independent finalizer either proposes a guarded action or returns `needs_human`. Planner and finalizer receive role-scoped contexts, and required finalizer evidence is never silently omitted. The production path requires an available model and a validated offline Runbook index; model or evidence failures never silently switch to a heuristic diagnosis. FastAPI exposes the API, Prometheus metrics, and a built-in role-aware investigation console.
 
 ## What it solves
 
@@ -18,7 +18,8 @@ Synthetic scenarios cover normal fluctuation, sample-ratio mismatch, Android pay
 ## Runtime flow
 
 ```text
-alert -> durable outbox -> Celery worker -> preflight/context
+alert -> durable outbox -> Celery worker -> deterministic preflight inspector
+      -> planner-scoped context
       -> LLM planner -> one registered read-only tool -> durable checkpoint
       -> evidence ledger
       -> hypothesis update -> repeat within budget

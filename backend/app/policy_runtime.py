@@ -6,7 +6,11 @@ from typing import Any, Callable
 
 from app.adaptive_orchestrator import (
     AdaptiveInvestigationOrchestrator,
+    EvidenceFinalizer,
+    InvestigationPlanner,
     InvestigationRuntimeCheckpoint,
+    ModelEvidenceFinalizer,
+    ModelInvestigationPlanner,
     ModelPlannerFinalizer,
     PlannerFinalizer,
 )
@@ -69,6 +73,8 @@ class InvestigationPolicyRouter:
         iql_checkpoint: Path | None = None,
         iql_policy: IQLPolicy | None = None,
         llm_policy: PlannerFinalizer | None = None,
+        llm_planner: InvestigationPlanner | None = None,
+        llm_finalizer: EvidenceFinalizer | None = None,
         llm_api_key: str = "",
         llm_api_base: str = "https://api.deepseek.com",
         llm_model: str = "deepseek-chat",
@@ -81,6 +87,8 @@ class InvestigationPolicyRouter:
         self.iql_checkpoint = iql_checkpoint
         self.iql_policy = iql_policy
         self.llm_policy = llm_policy
+        self.llm_planner = llm_planner
+        self.llm_finalizer = llm_finalizer
         self.llm_api_key = llm_api_key
         self.llm_api_base = llm_api_base
         self.llm_model = llm_model
@@ -112,15 +120,21 @@ class InvestigationPolicyRouter:
             raise ValueError(f"Unknown agent policy: {requested_policy}")
 
         try:
-            planner_finalizer = self._resolve_llm_policy()
+            planner, finalizer = self._resolve_llm_roles()
         except Exception as exc:
             return self._model_failure(str(exc), steps=(), evidence=(), budget_remaining=12.0)
 
-        trace_setter = getattr(planner_finalizer, "set_trace_scope", None)
-        if callable(trace_setter):
-            trace_setter(trace_scope)
+        configured: set[int] = set()
+        for component in (planner, finalizer):
+            if id(component) in configured:
+                continue
+            configured.add(id(component))
+            trace_setter = getattr(component, "set_trace_scope", None)
+            if callable(trace_setter):
+                trace_setter(trace_scope)
         result = AdaptiveInvestigationOrchestrator(
-            planner_finalizer,
+            planner,
+            finalizer=finalizer,
             knowledge_index=self.knowledge_index,
         ).run(
             scenario,
@@ -167,19 +181,27 @@ class InvestigationPolicyRouter:
                 degradation_reason=str(exc)[:500],
             )
 
-    def _resolve_llm_policy(self) -> PlannerFinalizer:
+    def _resolve_llm_roles(self) -> tuple[InvestigationPlanner, EvidenceFinalizer]:
         if self.llm_policy is not None:
-            return self.llm_policy
-        self.llm_policy = ModelDiagnosticPolicy(
-            api_key=self.llm_api_key,
-            api_base=self.llm_api_base,
-            model=self.llm_model,
-            provider=self.llm_provider,
-            timeout_seconds=self.llm_timeout_seconds,
-            max_transport_retries=self.llm_max_transport_retries,
-            backend=self.model_backend,
+            return self.llm_policy, self.llm_policy
+        if (self.llm_planner is None) != (self.llm_finalizer is None):
+            raise ValueError("Both llm_planner and llm_finalizer are required when roles are injected separately")
+        if self.llm_planner is not None and self.llm_finalizer is not None:
+            return self.llm_planner, self.llm_finalizer
+
+        backend = self.model_backend or OpenAICompatibleBackend(
+            ModelBackendConfig(
+                provider=self.llm_provider,
+                api_key=self.llm_api_key,
+                api_base=self.llm_api_base,
+                model=self.llm_model,
+                timeout_seconds=self.llm_timeout_seconds,
+                max_transport_retries=self.llm_max_transport_retries,
+            )
         )
-        return self.llm_policy
+        self.llm_planner = ModelInvestigationPlanner(backend)
+        self.llm_finalizer = ModelEvidenceFinalizer(backend)
+        return self.llm_planner, self.llm_finalizer
 
     @staticmethod
     def _model_failure(

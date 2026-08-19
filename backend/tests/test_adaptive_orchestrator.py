@@ -473,6 +473,50 @@ def test_model_error_after_preflight_never_falls_back_or_bypasses_gate() -> None
     assert "invalid structured planner decision" in result.degradation_reason
 
 
+def test_separate_planner_and_finalizer_receive_role_scoped_contexts() -> None:
+    class PlannerOnly:
+        def __init__(self) -> None:
+            self.contexts: list[dict] = []
+
+        def plan(self, *, context_snapshot: dict) -> PlannerDecision:
+            self.contexts.append(context_snapshot)
+            return finish()
+
+    class FinalizerOnly:
+        def __init__(self) -> None:
+            self.contexts: list[dict] = []
+
+        def finalize(self, *, context_snapshot: dict) -> FinalizerDecision:
+            self.contexts.append(context_snapshot)
+            return SCENARIOS[ScenarioType.NORMAL_FLUCTUATION].finalizer
+
+    planner = PlannerOnly()
+    finalizer = FinalizerOnly()
+    scenario = generate_scenario(ScenarioType.NORMAL_FLUCTUATION, seed=4218, split="test")
+
+    result = AdaptiveInvestigationOrchestrator(planner, finalizer=finalizer).run(scenario)
+
+    assert result.status == "completed"
+    assert planner.contexts[0]["context_role"] == "investigation_planner"
+    assert finalizer.contexts[0]["context_role"] == "evidence_finalizer"
+    assert planner.contexts[0]["preflight_report"]["mandatory_evidence_ids"] == ["ev_1", "ev_2"]
+    assert finalizer.contexts[0]["preflight_report"]["mandatory_evidence_ids"] == ["ev_1", "ev_2"]
+    assert "available_tools" in planner.contexts[0]["trusted_context"]
+    assert "available_tools" not in finalizer.contexts[0]["trusted_context"]
+    assert "tool_history" not in finalizer.contexts[0]["agent_state"]
+
+
+def test_legacy_planner_finalizer_keyword_remains_supported() -> None:
+    script = SCENARIOS[ScenarioType.NORMAL_FLUCTUATION]
+    runtime = ScriptedPlannerFinalizer(script)
+    scenario = generate_scenario(ScenarioType.NORMAL_FLUCTUATION, seed=4219, split="test")
+
+    result = AdaptiveInvestigationOrchestrator(planner_finalizer=runtime).run(scenario)
+
+    assert result.status == "completed"
+    assert result.root_cause == "normal_fluctuation"
+
+
 def test_runtime_source_does_not_import_rl_environment_or_read_hidden_truth() -> None:
     import app.adaptive_orchestrator as orchestrator_module
     import app.policy_runtime as policy_runtime_module
