@@ -35,6 +35,27 @@ class ForensicsSettings(BaseModel):
     runbook_dense_dimension: int = int(
         os.getenv("RUNBOOK_DENSE_DIMENSION", os.getenv("EMBEDDING_DIMENSION", "1024"))
     )
+    runbook_reranker_enabled: bool = Field(
+        default_factory=lambda: env_bool("RUNBOOK_RERANKER_ENABLED", True)
+    )
+    runbook_reranker_model: str = os.getenv(
+        "RUNBOOK_RERANKER_MODEL",
+        os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-base"),
+    )
+    runbook_reranker_model_dir: Path = Path(
+        os.getenv("RUNBOOK_RERANKER_MODEL_DIR", os.getenv("RERANKER_MODEL_DIR", "/models"))
+    )
+    runbook_reranker_device: str = os.getenv(
+        "RUNBOOK_RERANKER_DEVICE",
+        os.getenv("RERANKER_DEVICE", "cpu"),
+    )
+    runbook_reranker_batch_size: int = int(os.getenv("RUNBOOK_RERANKER_BATCH_SIZE", "2"))
+    runbook_reranker_max_length: int = int(os.getenv("RUNBOOK_RERANKER_MAX_LENGTH", "1024"))
+    runbook_rerank_top_k: int = int(os.getenv("RUNBOOK_RERANK_TOP_K", "10"))
+    runbook_rerank_min_margin: float = float(os.getenv("RUNBOOK_RERANK_MIN_MARGIN", "0.0"))
+    runbook_reranker_fail_open: bool = Field(
+        default_factory=lambda: env_bool("RUNBOOK_RERANKER_FAIL_OPEN", True)
+    )
     memory_collection: str = os.getenv("MEMORY_COLLECTION", "forensics_memories")
     memory_dense_model: str = os.getenv("MEMORY_DENSE_MODEL", os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3"))
     memory_dense_dimension: int = int(

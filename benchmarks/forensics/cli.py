@@ -19,7 +19,7 @@ def main(argv: list[str] | None=None) -> int:
     generate=sub.add_parser("generate"); _common(generate); generate.add_argument("--profile",choices=[p.value for p in BenchmarkProfile],default="standard")
     run=sub.add_parser("run"); _common(run); run.add_argument("--profile",choices=[p.value for p in BenchmarkProfile],default="standard"); run.add_argument("--all",action="store_true"); run.add_argument("--track")
     live=sub.add_parser("run-live-orchestrator"); _common(live); live.add_argument("--profile",choices=[p.value for p in BenchmarkProfile],default="standard"); live.add_argument("--env-file",type=Path,default=Path(".env")); live.add_argument("--model"); live.add_argument("--timeout-seconds",type=float,default=60.0)
-    rag=sub.add_parser("run-live-rag"); _common(rag); rag.add_argument("--profile",choices=[p.value for p in BenchmarkProfile],default="standard"); rag.add_argument("--qdrant-url",default="http://127.0.0.1:6333"); rag.add_argument("--model",default="BAAI/bge-m3"); rag.add_argument("--dimension",type=int,default=1024); rag.add_argument("--model-dir",type=Path,default=Path("artifacts/models")); rag.add_argument("--device",default="cpu")
+    rag=sub.add_parser("run-live-rag"); _common(rag); rag.add_argument("--profile",choices=[p.value for p in BenchmarkProfile],default="standard"); rag.add_argument("--qdrant-url",default="http://127.0.0.1:6333"); rag.add_argument("--model",default="BAAI/bge-m3"); rag.add_argument("--dimension",type=int,default=1024); rag.add_argument("--model-dir",type=Path,default=Path("artifacts/models")); rag.add_argument("--device",default="cpu"); rag.add_argument("--reranker-model",default="BAAI/bge-reranker-base"); rag.add_argument("--reranker-model-dir",type=Path,default=Path("artifacts/models")); rag.add_argument("--reranker-device",default="cpu"); rag.add_argument("--reranker-batch-size",type=int,default=2); rag.add_argument("--reranker-max-length",type=int,default=1024); rag.add_argument("--rerank-top-k",type=int,default=3); rag.add_argument("--rerank-min-margin",type=float,default=0.0)
     alignment=sub.add_parser("run-live-alignment"); _common(alignment); alignment.add_argument("--profile",choices=[p.value for p in BenchmarkProfile],default="standard"); alignment.add_argument("--model",type=Path,required=True); alignment.add_argument("--sft-adapter",type=Path,required=True); alignment.add_argument("--dpo-adapter",type=Path,required=True); alignment.add_argument("--max-new-tokens",type=int,default=256)
     report=sub.add_parser("report"); _common(report)
     args=parser.parse_args(argv); root=Path(args.artifact_root); run_id=args.run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"); store=ArtifactStore(root,run_id)
@@ -85,15 +85,16 @@ def _load_env_file(path: Path) -> None:
 
 def _run_live_rag(store: ArtifactStore, args: argparse.Namespace, run_id: str) -> int:
     from qdrant_client import QdrantClient
-    from benchmarks.forensics.tracks.runbook_rag import LiveBgeM3Encoder, run_runbook_rag_track
+    from benchmarks.forensics.tracks.runbook_rag import LiveBgeM3Encoder, LiveBgeReranker, run_runbook_rag_track
 
     encoder=LiveBgeM3Encoder(model_name=args.model,dimension=args.dimension,model_dir=args.model_dir,device=args.device)
-    result=run_runbook_rag_track(client=QdrantClient(url=args.qdrant_url,timeout=30.0),encoder=encoder,alias=f"benchmark_runbooks_{run_id.replace('-','_')}",validate_payload_indexes=True)
+    reranker=LiveBgeReranker(model_name=args.reranker_model,model_dir=args.reranker_model_dir,device=args.reranker_device,batch_size=args.reranker_batch_size,max_length=args.reranker_max_length)
+    result=run_runbook_rag_track(client=QdrantClient(url=args.qdrant_url,timeout=30.0),encoder=encoder,reranker=reranker,alias=f"benchmark_runbooks_{run_id.replace('-','_')}",validate_payload_indexes=True,rerank_top_k=args.rerank_top_k,rerank_min_margin=args.rerank_min_margin)
     path=store.run_dir/"comparisons.json"
     payload=json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"run_id":run_id,"profile":args.profile,"tracks":{}}
     payload["tracks"]["runbook_rag"]={
         "status":result.status,
-        "details":{**result.details,"evaluation_mode":"live_service_model","qdrant_url":args.qdrant_url,"model":args.model,"device":args.device},
+        "details":{**result.details,"evaluation_mode":"live_bge_m3_and_bge_reranker","qdrant_url":args.qdrant_url,"model":args.model,"device":args.device,"reranker_model":args.reranker_model,"reranker_device":args.reranker_device},
         "comparisons":[item.model_dump(mode="json") for item in result.comparisons],
     }
     store.write_json("comparisons.json",payload)

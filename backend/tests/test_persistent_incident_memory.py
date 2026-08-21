@@ -123,6 +123,64 @@ async def test_only_conflicting_verified_facts_create_review_item(tmp_path: Path
     assert conflict_count == 1
 
 
+async def test_pending_conflict_blocks_stable_promotion_and_trusted_recall(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+    now = datetime(2026, 8, 19, tzinfo=timezone.utc)
+    async with app.router.lifespan_context(app):
+        repository = PersistentIncidentMemoryRepository(app.state.store)
+
+        def verified(memory_id: str, investigation_id: str, value: str) -> IncidentMemory:
+            return IncidentMemory(
+                id=memory_id,
+                text=f"Checkout root cause was {value}.",
+                memory_type="episodic_incident",
+                verification="verified",
+                confidence=0.94,
+                provenance_ids=(f"{investigation_id}_evidence",),
+                tags={
+                    "product": "forensics",
+                    "memory_scope": "checkout_conversion:v1",
+                    "subject": f"experiment:{investigation_id}",
+                    "predicate": "root_cause",
+                    "value": value,
+                    "semantic_key": f"checkout_conversion:v1:{value}",
+                },
+                created_at=now,
+            )
+
+        target = repository.record(
+            verified("mem_target_1", "inv_1", "release_regression"),
+            investigation_id="inv_1",
+        )
+        conflict = repository.record(
+            verified("mem_conflict", "inv_1", "inventory_depletion"),
+            investigation_id="inv_1",
+        )
+        repository.record(
+            verified("mem_target_2", "inv_2", "release_regression"),
+            investigation_id="inv_2",
+        )
+        target = repository.record(
+            verified("mem_target_3", "inv_3", "release_regression"),
+            investigation_id="inv_3",
+        )
+        repository.rebuild_index()
+
+        assert target.verification == "verified"
+        assert target.verified_support_investigation_ids == ["inv_1", "inv_2", "inv_3"]
+        recalled_ids = {
+            item.memory.id
+            for item in repository.search_trusted(
+                "checkout root cause",
+                tags={"product": "forensics"},
+                limit=5,
+            )
+        }
+
+    assert target.id not in recalled_ids
+    assert conflict.id not in recalled_ids
+
+
 async def test_recovery_verification_promotes_existing_diagnosis_without_duplicate(tmp_path: Path) -> None:
     app = make_app(tmp_path)
     async with app.router.lifespan_context(app):
@@ -155,3 +213,5 @@ async def test_recovery_verification_promotes_existing_diagnosis_without_duplica
     assert diagnoses[0].memory_type == "episodic_incident"
     assert diagnoses[0].verification == "verified"
     assert diagnoses[0].expires_at is None
+    assert "Observed incident context:" in diagnoses[0].text
+    assert "metric:" in diagnoses[0].text

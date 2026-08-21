@@ -110,24 +110,32 @@ class HybridKnowledgeIndex:
         chunks = [chunk for chunk in self._chunks if chunk.document_id in document_ids]
         if not chunks:
             return []
+        passages = [
+            f"{self._documents[chunk.document_id].title}\n{chunk.text}"
+            for chunk in chunks
+        ]
 
-        bm25 = BM25Okapi([_tokens(chunk.text) for chunk in chunks])
+        bm25 = BM25Okapi([_tokens(passage) for passage in passages])
         lexical_scores = list(bm25.get_scores(_tokens(query)))
         lexical_order = sorted(range(len(chunks)), key=lambda index: lexical_scores[index], reverse=True)
         lexical_ranks = {index: rank for rank, index in enumerate(lexical_order, start=1)}
 
         query_vector = self.dense_encoder(query)
-        dense_scores = [_cosine(query_vector, self.dense_encoder(chunk.text)) for chunk in chunks]
+        dense_scores = [_cosine(query_vector, self.dense_encoder(passage)) for passage in passages]
         dense_order = sorted(range(len(chunks)), key=lambda index: dense_scores[index], reverse=True)
         dense_ranks = {index: rank for rank, index in enumerate(dense_order, start=1)}
-        rerank_scores = self.reranker(query, [chunk.text for chunk in chunks]) if self.reranker else [0.0] * len(chunks)
+        rerank_scores = self.reranker(query, passages) if self.reranker else [0.0] * len(chunks)
+        title_scores = overlap_reranker(
+            query,
+            [self._documents[chunk.document_id].title for chunk in chunks],
+        )
         if len(rerank_scores) != len(chunks):
             raise ValueError("Reranker returned a score count that does not match passages")
 
         grouped: dict[str, list[tuple[int, float]]] = {}
         for index, chunk in enumerate(chunks):
             rrf = 1 / (60 + lexical_ranks[index]) + 1 / (60 + dense_ranks[index])
-            score = rrf + 0.05 * rerank_scores[index]
+            score = rrf + 0.05 * rerank_scores[index] + 0.05 * title_scores[index]
             grouped.setdefault(chunk.document_id, []).append((index, score))
 
         results: list[KnowledgeSearchResult] = []

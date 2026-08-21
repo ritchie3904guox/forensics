@@ -24,7 +24,11 @@ from app.experiment_store import (
 )
 from app.investigation_agent import InvestigationAgent
 from app.incident_memory import IncidentMemory, utc_now as memory_utc_now
-from app.persistent_memory import PersistentIncidentMemoryRepository
+from app.persistent_memory import (
+    PersistentIncidentMemoryRepository,
+    build_memory_queries,
+    diagnosis_memory_tags,
+)
 from app.policy_runtime import InvestigationPolicyRouter
 
 
@@ -90,11 +94,21 @@ class InvestigationService:
 
         experiment_id = self.store.experiment_id_for_investigation(investigation_id)
         experiment_data = self.store.experiment_data_for_investigation(investigation_id)
-        recalled = self.memory_repository.search(
-            "Forensics checkout conversion anomaly diagnosis",
-            tags={"product": "forensics"},
-            limit=3,
+        memory_queries = build_memory_queries(experiment_data)
+        trusted_memories = self.memory_repository.search_trusted_many(
+            memory_queries,
+            tags={
+                "product": "forensics",
+                "memory_scope": "checkout_conversion:v1",
+            },
+            limit=2,
         )
+        candidate_memories = self.memory_repository.search_candidates_many(
+            memory_queries,
+            tags={"product": "forensics"},
+            limit=1,
+        )
+        recalled = [*trusted_memories, *candidate_memories]
         recalled_memories = tuple((item.memory.id, item.memory.text) for item in recalled)
         with self.store.session_factory() as db:
             requested_policy = db.get(InvestigationRecord, investigation_id).policy
@@ -682,14 +696,10 @@ class InvestigationService:
                 verification="verified",
                 confidence=1.0,
                 provenance_ids=(feedback.id,),
-                tags={
-                    "product": "forensics",
-                    "experiment_id": experiment_id,
-                    "subject": investigation_id,
-                    "predicate": "root_cause",
-                    "value": confirmed_root_cause,
-                    "semantic_key": f"root_cause:{confirmed_root_cause}",
-                },
+                tags=diagnosis_memory_tags(
+                    experiment_id=experiment_id,
+                    root_cause=confirmed_root_cause,
+                ),
                 created_at=memory_utc_now(),
             ),
             investigation_id=investigation_id,

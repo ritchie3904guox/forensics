@@ -12,6 +12,9 @@ from rank_bm25 import BM25Okapi
 
 
 VerificationState = Literal["candidate", "provisional", "verified", "stable", "superseded"]
+TRUSTED_DIAGNOSIS_EVIDENCE_TYPES = frozenset(
+    {"metric", "allocation", "segment", "release", "business_event"}
+)
 
 
 def utc_now() -> datetime:
@@ -31,6 +34,7 @@ class IncidentMemory:
     expires_at: datetime | None = None
     semantic_key: str = ""
     support_investigation_ids: tuple[str, ...] = ()
+    verified_support_investigation_ids: tuple[str, ...] = ()
     supersedes_id: str | None = None
 
 
@@ -101,7 +105,14 @@ class MemoryLifecycle:
         recovery_verified: bool,
         tags: dict[str, str],
     ) -> IncidentMemory:
-        verified = recovery_verified and confidence >= 0.8 and len(evidence_types) >= 2
+        trusted_evidence_types = evidence_types.intersection(
+            TRUSTED_DIAGNOSIS_EVIDENCE_TYPES
+        )
+        verified = (
+            recovery_verified
+            and confidence >= 0.8
+            and len(trusted_evidence_types) >= 2
+        )
         return self._memory(
             text=text,
             memory_type="episodic_incident" if verified else "provisional_incident",

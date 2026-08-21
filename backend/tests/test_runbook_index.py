@@ -89,6 +89,21 @@ def test_bm25_sparse_encoder_round_trips_manifest() -> None:
     assert all(value > 0 for value in encoded.values)
 
 
+def test_bm25_preserves_document_term_frequency_and_identifier_tokens() -> None:
+    encoder = BM25SparseEncoder.fit(
+        ["ERR_PAYMENT-1042 支付失败", "普通库存告警", "其他无关文档"]
+    )
+
+    single = encoder.encode_document("ERR_PAYMENT-1042 支付失败")
+    repeated = encoder.encode_document("ERR_PAYMENT-1042 ERR_PAYMENT-1042 支付失败")
+    token_index = encoder.vocabulary["err_payment-1042"]
+    single_value = single.values[single.indices.index(token_index)]
+    repeated_value = repeated.values[repeated.indices.index(token_index)]
+
+    assert repeated_value > single_value
+    assert encoder.to_manifest()["tokenizer"] == "jieba_identifiers_v2"
+
+
 def test_repeated_identical_build_is_idempotent() -> None:
     client = QdrantClient(":memory:")
     builder = RunbookIndexBuilder(
@@ -193,6 +208,85 @@ def test_runtime_hybrid_query_reads_prebuilt_alias_without_writes() -> None:
     assert results[0].document_id == "runbook_android_payment"
     assert results[0].version == "2026.08.1"
     assert results[0].citation.startswith("runbooks/v1/")
+
+
+def test_runtime_reranker_reorders_candidates_and_preserves_limit() -> None:
+    client = QdrantClient(":memory:")
+    dense_encoder = TinyDenseEncoder()
+    RunbookIndexBuilder(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=dense_encoder,
+        validate_payload_indexes=False,
+    ).build(load_runbooks())
+    baseline = QdrantRunbookIndex(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=dense_encoder,
+    ).search("Android 支付失败", filters={"kind": "runbook"}, limit=2)
+    reranked = QdrantRunbookIndex(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=dense_encoder,
+        reranker=lambda _query, passages: [float(index) for index, _ in enumerate(passages)],
+        rerank_top_k=10,
+        rerank_min_margin=0.0,
+        reranker_fail_open=False,
+    ).search("Android 支付失败", filters={"kind": "runbook"}, limit=2)
+
+    assert len(reranked) == 2
+    assert reranked[0].document_id != baseline[0].document_id
+
+
+def test_runtime_reranker_failure_falls_back_to_hybrid_order() -> None:
+    client = QdrantClient(":memory:")
+    dense_encoder = TinyDenseEncoder()
+    RunbookIndexBuilder(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=dense_encoder,
+        validate_payload_indexes=False,
+    ).build(load_runbooks())
+    baseline = QdrantRunbookIndex(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=dense_encoder,
+    ).search("Android 支付失败", filters={"kind": "runbook"}, limit=3)
+
+    def unavailable_reranker(_query: str, _passages: list[str]) -> list[float]:
+        raise RuntimeError("model unavailable")
+
+    degraded = QdrantRunbookIndex(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=dense_encoder,
+        reranker=unavailable_reranker,
+        reranker_fail_open=True,
+    ).search("Android 支付失败", filters={"kind": "runbook"}, limit=3)
+
+    assert [item.document_id for item in degraded] == [item.document_id for item in baseline]
+
+
+def test_runtime_rejects_same_dimension_different_dense_model() -> None:
+    client = QdrantClient(":memory:")
+    RunbookIndexBuilder(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=TinyDenseEncoder(),
+        validate_payload_indexes=False,
+    ).build(load_runbooks())
+
+    class OtherTinyDenseEncoder(TinyDenseEncoder):
+        model_name = "test/other-tiny-dense"
+
+    index = QdrantRunbookIndex(
+        client=client,
+        alias="forensics_runbooks",
+        dense_encoder=OtherTinyDenseEncoder(),
+    )
+
+    with pytest.raises(RuntimeError, match="model does not match"):
+        index.search("Android 支付失败", filters={"kind": "runbook"}, limit=2)
 
 
 def test_runtime_expands_only_same_section_neighbors() -> None:

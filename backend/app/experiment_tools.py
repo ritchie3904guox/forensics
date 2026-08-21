@@ -128,6 +128,13 @@ def execute_tool(gateway: ScenarioGateway, action: str, arguments: dict[str, Any
             action,
             "runbook",
             f"Retrieved {len(items)} versioned diagnostic documents with hybrid search.",
-            {"items": items, "retrieval_strategy": "metadata+bm25+dense+rrf+rerank"},
+            {
+                "items": items,
+                "retrieval_strategy": (
+                    "metadata+bm25+dense+title_dense+document_rrf+cross_encoder_rerank"
+                    if results and not hasattr(results[0], "document")
+                    else "metadata+bm25+dense+rrf+lightweight_rerank"
+                ),
+            },
         )
     raise AssertionError(f"Unhandled tool: {action}")

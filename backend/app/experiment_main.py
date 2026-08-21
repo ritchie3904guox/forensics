@@ -43,7 +43,13 @@ from app.outbox import InlineOutboxJobQueue, OutboxDispatcher, OutboxJobQueue
 from app.persistent_memory import PersistentIncidentMemoryRepository
 from app.policy_runtime import InvestigationPolicyRouter
 from app.readiness import ReadinessProbe, ReadinessReport
-from app.runbook_index import BgeM3DenseEncoder, QdrantRunbookIndex, RunbookIndexReadiness, qdrant_client
+from app.runbook_index import (
+    BgeM3DenseEncoder,
+    BgeRunbookReranker,
+    QdrantRunbookIndex,
+    RunbookIndexReadiness,
+    qdrant_client,
+)
 from app.observability import (
     APPROVAL_DECISIONS,
     INVESTIGATIONS,
@@ -80,6 +86,15 @@ def create_experiment_app(
     runbook_required: bool = False,
     runbook_dense_model: str = "BAAI/bge-m3",
     runbook_dense_dimension: int = 1024,
+    runbook_reranker_enabled: bool = True,
+    runbook_reranker_model: str = "BAAI/bge-reranker-base",
+    runbook_reranker_model_dir: Path = Path("/models"),
+    runbook_reranker_device: str = "cpu",
+    runbook_reranker_batch_size: int = 2,
+    runbook_reranker_max_length: int = 1024,
+    runbook_rerank_top_k: int = 10,
+    runbook_rerank_min_margin: float = 0.0,
+    runbook_reranker_fail_open: bool = True,
     memory_collection: str = "forensics_memories",
     memory_dense_model: str = "BAAI/bge-m3",
     memory_dense_dimension: int = 1024,
@@ -110,6 +125,20 @@ def create_experiment_app(
                 model_name=runbook_dense_model,
                 dimension=runbook_dense_dimension,
             ),
+            reranker=(
+                BgeRunbookReranker(
+                    model_name=runbook_reranker_model,
+                    model_dir=runbook_reranker_model_dir,
+                    device=runbook_reranker_device,
+                    batch_size=runbook_reranker_batch_size,
+                    max_length=runbook_reranker_max_length,
+                )
+                if runbook_reranker_enabled
+                else None
+            ),
+            rerank_top_k=runbook_rerank_top_k,
+            rerank_min_margin=runbook_rerank_min_margin,
+            reranker_fail_open=runbook_reranker_fail_open,
         )
     )
     policy_router = InvestigationPolicyRouter(
@@ -165,6 +194,7 @@ def create_experiment_app(
             client=qdrant_client(qdrant_url, timeout=1.0),
             alias=runbook_alias,
             expected_dense_dimension=runbook_dense_dimension,
+            expected_dense_model=runbook_dense_model,
         )
         if runbook_required
         else None

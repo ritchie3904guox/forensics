@@ -80,4 +80,6 @@ def test_runbook_tool_uses_hybrid_retrieval_and_returns_citations() -> None:
 
     assert observation.payload["items"][0]["document_id"] == "runbook_android_payment"
     assert observation.payload["items"][0]["citations"]
-    assert observation.payload["retrieval_strategy"] == "metadata+bm25+dense+rrf+rerank"
+    assert observation.payload["retrieval_strategy"] == (
+        "metadata+bm25+dense+rrf+lightweight_rerank"
+    )

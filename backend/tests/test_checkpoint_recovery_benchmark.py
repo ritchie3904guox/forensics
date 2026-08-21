@@ -18,7 +18,13 @@ def test_checkpoint_recovery_cases_are_explicit_and_versionable() -> None:
         "tool_completed",
         "finalizer_decided",
     }
-    assert all(case["expected_completed_steps_at_crash"] >= 2 for case in cases)
+    assert {case["scenario_type"] for case in cases} == {
+        "android_payment_regression",
+        "channel_mix_shift",
+        "telemetry_loss",
+        "inventory_depletion",
+    }
+    assert len(cases) == 12
 
 
 def test_checkpoint_recovery_benchmark_reports_baseline_current_and_delta() -> None:
@@ -34,4 +40,19 @@ def test_checkpoint_recovery_benchmark_reports_baseline_current_and_delta() -> N
         "model_calls_after_restart"
     ].baseline_value
     assert comparisons["completed_work_reuse_rate"].absolute_delta == 1.0
+    assert comparisons["outbox_retry_recovery_rate"].current_value == 1.0
+    assert comparisons["audit_trace_completeness"].current_value == 1.0
+    assert comparisons["audit_sequence_accuracy"].current_value == 1.0
+    assert comparisons["audit_final_state_consistency"].current_value == 1.0
+    assert result.details["database_backend"] == "sqlite"
+    assert result.details["execution_path"] == [
+        "ExperimentStore",
+        "OutboxDispatcher",
+        "InvestigationService",
+    ]
+    assert all(
+        row["current"]["resume_tool_calls"] == []
+        or row["current"]["replayed_completed_tool_count"] == 0.0
+        for row in result.details["case_results"]
+    )
     assert all({"baseline", "current", "delta"} <= row.keys() for row in result.details["case_results"])

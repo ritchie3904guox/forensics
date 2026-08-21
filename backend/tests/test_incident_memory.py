@@ -47,6 +47,20 @@ def test_recovery_promotes_diagnosis_but_unverified_hypothesis_expires() -> None
     assert candidate.expires_at == NOW + timedelta(days=7)
 
 
+def test_recovery_does_not_verify_diagnosis_from_runbook_and_feedback_only() -> None:
+    memory = MemoryLifecycle(now=lambda: NOW).from_diagnosis(
+        text="A runbook and analyst comment suggest a release regression.",
+        confidence=0.95,
+        evidence_types={"runbook", "feedback"},
+        provenance_ids=("runbook_1", "feedback_1"),
+        recovery_verified=True,
+        tags={"platform": "android"},
+    )
+
+    assert memory.verification == "provisional"
+    assert memory.expires_at == NOW + timedelta(days=7)
+
+
 def test_hybrid_retrieval_combines_lexical_dense_and_verification_weight() -> None:
     def encode(text: str) -> list[float]:
         lowered = text.lower()

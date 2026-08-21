@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import timezone
 from hashlib import sha256
 import json
+from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
+from app.experiment_data import ExperimentData
 from app.experiment_store import (
     ExperimentStore,
     IncidentMemoryRecord,
     MemoryConflictRecord,
+    MemorySupportRecord,
     OutboxEventRecord,
     utc_now,
 )
@@ -27,6 +31,9 @@ from app.knowledge_retrieval import deterministic_dense_encoder, overlap_reranke
 
 
 _STABLE_SUPPORT_THRESHOLD = 3
+_MEMORY_SCOPE_VERSION = "checkout_conversion:v1"
+_VERIFIED_STATES = frozenset({"verified", "stable"})
+_CANDIDATE_STATES = frozenset({"candidate", "provisional"})
 
 
 def _normalized(text: str) -> str:
@@ -39,12 +46,81 @@ def _semantic_key(memory: IncidentMemory) -> str:
 
 def _fingerprint(memory: IncidentMemory) -> str:
     semantic_key = _semantic_key(memory)
+    subject = str(memory.tags.get("subject", ""))
+    memory_scope = str(memory.tags.get("memory_scope", subject))
+    predicate = str(memory.tags.get("predicate", ""))
     identity = (
         f"correction:{memory.supersedes_id}:{memory.id}"
         if memory.supersedes_id
-        else f"semantic:{semantic_key}" if semantic_key else f"text:{_normalized(memory.text)}"
+        else (
+            f"semantic:{memory_scope}:{predicate}:{semantic_key}"
+            if semantic_key
+            else f"text:{_normalized(memory.text)}"
+        )
     )
     return sha256(identity.encode("utf-8")).hexdigest()
+
+
+def diagnosis_memory_tags(*, experiment_id: str, root_cause: str) -> dict[str, str]:
+    """Return the reusable business scope for checkout-conversion diagnoses."""
+    reusable_scope = f"forensics:{_MEMORY_SCOPE_VERSION}"
+    return {
+        "product": "forensics",
+        "experiment_id": experiment_id,
+        "metric": "checkout_conversion",
+        "memory_scope": _MEMORY_SCOPE_VERSION,
+        "subject": f"experiment:{experiment_id}",
+        "predicate": "root_cause",
+        "value": root_cause,
+        "semantic_key": f"{reusable_scope}:root_cause:{root_cause}",
+    }
+
+
+def build_memory_queries(experiment: ExperimentData) -> tuple[str, ...]:
+    """Build complementary retrieval queries from the current public incident data."""
+    control_rate = experiment.control.payment_rate
+    treatment_rate = experiment.treatment.payment_rate
+    direction = "dropped below" if treatment_rate < control_rate else "differed from"
+    primary = (
+        f"{experiment.name} payment conversion {direction} control "
+        f"({treatment_rate:.4f} vs {control_rate:.4f})"
+    )
+
+    affected_slices = []
+    grouped: dict[tuple[str, str], dict[str, float]] = {}
+    for item in experiment.slices:
+        grouped.setdefault((item.dimension, item.value), {})[item.variant] = (
+            item.counts.payment_rate
+        )
+    for (dimension, value), rates in grouped.items():
+        treatment = rates.get("treatment")
+        reference = rates.get("control", control_rate)
+        if treatment is not None and treatment < reference * 0.95:
+            affected_slices.append(f"{dimension}={value}")
+    segment = (
+        " ".join([experiment.name, "affected segments", *affected_slices[:6]]).strip()
+        if affected_slices
+        else ""
+    )
+
+    signal_parts = []
+    for signal in experiment.signals[:6]:
+        details = " ".join(
+            f"{key}={value}" for key, value in sorted(signal.details.items())
+        )
+        signal_parts.append(
+            " ".join(
+                part
+                for part in (signal.signal_type, signal.title, details)
+                if part
+            )
+        )
+    events = (
+        " ".join([experiment.name, "recent events", *signal_parts]).strip()
+        if signal_parts
+        else ""
+    )
+    return tuple(dict.fromkeys(query for query in (primary, segment, events) if query))
 
 
 def _record_to_memory(record: IncidentMemoryRecord) -> IncidentMemory:
@@ -66,6 +142,9 @@ def _record_to_memory(record: IncidentMemoryRecord) -> IncidentMemory:
         expires_at=expires_at,
         semantic_key=record.semantic_key,
         support_investigation_ids=tuple(record.support_investigation_ids or []),
+        verified_support_investigation_ids=tuple(
+            record.verified_support_investigation_ids or []
+        ),
         supersedes_id=record.supersedes_id,
     )
 
@@ -100,6 +179,9 @@ class PersistentIncidentMemoryRepository:
                 support_ids = list(
                     dict.fromkeys((*memory.support_investigation_ids, investigation_id))
                 )
+                verified_support_ids = (
+                    support_ids if memory.verification in _VERIFIED_STATES else []
+                )
                 stored = IncidentMemoryRecord(
                     id=memory.id,
                     fingerprint=fingerprint,
@@ -115,6 +197,7 @@ class PersistentIncidentMemoryRepository:
                     semantic_key=_semantic_key(memory),
                     support_count=len(support_ids),
                     support_investigation_ids=support_ids,
+                    verified_support_investigation_ids=verified_support_ids,
                     supersedes_id=memory.supersedes_id,
                     revision=1,
                     indexed_revision=0,
@@ -128,16 +211,35 @@ class PersistentIncidentMemoryRepository:
                     stored.support_investigation_ids = support_ids
                     stored.support_count = len(support_ids)
                     changed = True
+                verified_support_ids = list(
+                    stored.verified_support_investigation_ids or []
+                )
+                if (
+                    memory.verification in _VERIFIED_STATES
+                    and investigation_id not in verified_support_ids
+                ):
+                    verified_support_ids.append(investigation_id)
+                    stored.verified_support_investigation_ids = verified_support_ids
+                    changed = True
                 provenance = list(
                     dict.fromkeys(list(stored.provenance_ids or []) + list(memory.provenance_ids))
                 )
                 if provenance != list(stored.provenance_ids or []):
                     stored.provenance_ids = provenance
                     changed = True
-                incoming_is_stronger = (
-                    memory.verification in {"verified", "stable"}
-                    and stored.verification not in {"verified", "stable"}
-                ) or memory.confidence > stored.confidence
+                state_rank = {
+                    "candidate": 0,
+                    "provisional": 1,
+                    "verified": 2,
+                    "stable": 3,
+                    "superseded": 4,
+                }
+                incoming_is_stronger = state_rank.get(
+                    memory.verification, 0
+                ) > state_rank.get(stored.verification, 0) or (
+                    memory.verification == stored.verification
+                    and memory.confidence > stored.confidence
+                )
                 if incoming_is_stronger:
                     stored.text = memory.text
                     stored.memory_type = memory.memory_type
@@ -149,7 +251,30 @@ class PersistentIncidentMemoryRepository:
                     stored.tags = memory.tags
                     changed = True
 
-            if stored.support_count >= _STABLE_SUPPORT_THRESHOLD and stored.semantic_key:
+            db.flush()
+            self._record_support(
+                db,
+                stored,
+                memory=memory,
+                investigation_id=investigation_id,
+            )
+            self._record_conflicts(
+                db,
+                stored,
+                memory=memory,
+                investigation_id=investigation_id,
+            )
+            db.flush()
+            has_pending_conflict = self._has_pending_conflict(db, stored.id)
+            verified_support_count = len(
+                stored.verified_support_investigation_ids or []
+            )
+            if (
+                stored.verification in _VERIFIED_STATES
+                and verified_support_count >= _STABLE_SUPPORT_THRESHOLD
+                and stored.semantic_key
+                and not has_pending_conflict
+            ):
                 if stored.verification != "stable" or stored.memory_type != "semantic_fact":
                     stored.verification = "stable"
                     stored.memory_type = "semantic_fact"
@@ -159,10 +284,8 @@ class PersistentIncidentMemoryRepository:
             if changed and not is_new:
                 stored.revision += 1
 
-            db.flush()
             if changed:
                 self._enqueue_index(db, stored)
-            self._record_conflicts(db, stored)
             db.flush()
             db.expunge(stored)
             return stored
@@ -197,8 +320,182 @@ class PersistentIncidentMemoryRepository:
         *,
         tags: dict[str, str] | None = None,
         limit: int = 5,
+        verification_states: frozenset[str] | None = None,
     ) -> list[MemorySearchResult]:
-        return self.index.search(query, tags=tags, limit=limit)
+        if limit <= 0:
+            return []
+        raw_results = self.index.search(
+            query,
+            tags=tags,
+            limit=max(limit * 4, 20),
+        )
+        if not raw_results:
+            return []
+        memory_ids = [item.memory.id for item in raw_results]
+        with self.store.session_factory() as db:
+            records = {
+                record.id: record
+                for record in db.scalars(
+                    select(IncidentMemoryRecord).where(
+                        IncidentMemoryRecord.id.in_(memory_ids)
+                    )
+                )
+            }
+            conflicts = list(
+                db.scalars(
+                    select(MemoryConflictRecord).where(
+                        MemoryConflictRecord.status == "pending",
+                        or_(
+                            MemoryConflictRecord.memory_id.in_(memory_ids),
+                            MemoryConflictRecord.conflicting_memory_id.in_(memory_ids),
+                        ),
+                    )
+                )
+            )
+        quarantined_ids = {
+            memory_id
+            for conflict in conflicts
+            for memory_id in (conflict.memory_id, conflict.conflicting_memory_id)
+        }
+        now = utc_now()
+        filtered: list[MemorySearchResult] = []
+        for result in raw_results:
+            record = records.get(result.memory.id)
+            if record is None or record.id in quarantined_ids:
+                continue
+            if record.verification == "superseded":
+                continue
+            if verification_states and record.verification not in verification_states:
+                continue
+            expires_at = record.expires_at
+            if expires_at is not None and expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if (
+                record.verification in _CANDIDATE_STATES
+                and expires_at is not None
+                and expires_at <= now
+            ):
+                continue
+            current = _record_to_memory(record)
+            filtered.append(
+                MemorySearchResult(
+                    memory=current,
+                    score=result.score,
+                    lexical_rank=result.lexical_rank,
+                    dense_rank=result.dense_rank,
+                    verification_label=current.verification,
+                )
+            )
+            if len(filtered) == limit:
+                break
+        return filtered
+
+    def search_trusted(
+        self,
+        query: str,
+        *,
+        tags: dict[str, str] | None = None,
+        limit: int = 5,
+    ) -> list[MemorySearchResult]:
+        return self.search(
+            query,
+            tags=tags,
+            limit=limit,
+            verification_states=_VERIFIED_STATES,
+        )
+
+    def search_trusted_many(
+        self,
+        queries: tuple[str, ...],
+        *,
+        tags: dict[str, str] | None = None,
+        limit: int = 5,
+    ) -> list[MemorySearchResult]:
+        return self._search_many(
+            queries,
+            tags=tags,
+            limit=limit,
+            verification_states=_VERIFIED_STATES,
+        )
+
+    def search_candidates(
+        self,
+        query: str,
+        *,
+        tags: dict[str, str] | None = None,
+        limit: int = 5,
+    ) -> list[MemorySearchResult]:
+        return self.search(
+            query,
+            tags=tags,
+            limit=limit,
+            verification_states=_CANDIDATE_STATES,
+        )
+
+    def search_candidates_many(
+        self,
+        queries: tuple[str, ...],
+        *,
+        tags: dict[str, str] | None = None,
+        limit: int = 5,
+    ) -> list[MemorySearchResult]:
+        return self._search_many(
+            queries,
+            tags=tags,
+            limit=limit,
+            verification_states=_CANDIDATE_STATES,
+        )
+
+    def _search_many(
+        self,
+        queries: tuple[str, ...],
+        *,
+        tags: dict[str, str] | None,
+        limit: int,
+        verification_states: frozenset[str],
+    ) -> list[MemorySearchResult]:
+        unique_queries = tuple(
+            dict.fromkeys(query.strip() for query in queries if query.strip())
+        )
+        if not unique_queries or limit <= 0:
+            return []
+        fused_scores: dict[str, float] = {}
+        best_results: dict[str, MemorySearchResult] = {}
+        per_query_limit = max(limit * 3, 10)
+        for query_index, query in enumerate(unique_queries, start=1):
+            query_weight = 1 / query_index
+            results = self.search(
+                query,
+                tags=tags,
+                limit=per_query_limit,
+                verification_states=verification_states,
+            )
+            for rank, result in enumerate(results, start=1):
+                memory_id = result.memory.id
+                fused_scores[memory_id] = fused_scores.get(
+                    memory_id, 0.0
+                ) + query_weight / (60 + rank)
+                previous = best_results.get(memory_id)
+                if previous is None or result.score > previous.score:
+                    best_results[memory_id] = result
+        ranked_ids = sorted(
+            fused_scores,
+            key=lambda memory_id: (
+                fused_scores[memory_id],
+                best_results[memory_id].score,
+            ),
+            reverse=True,
+        )[:limit]
+        return [
+            MemorySearchResult(
+                memory=best_results[memory_id].memory,
+                score=fused_scores[memory_id],
+                lexical_rank=best_results[memory_id].lexical_rank,
+                dense_rank=best_results[memory_id].dense_rank,
+                verification_label=best_results[memory_id].verification_label,
+            )
+            for memory_id in ranked_ids
+        ]
 
     def index_memory(self, memory_id: str, *, revision: int) -> None:
         with self.store.session_factory() as db:
@@ -242,43 +539,98 @@ class PersistentIncidentMemoryRepository:
             )
 
     @staticmethod
-    def _record_conflicts(db, stored: IncidentMemoryRecord) -> None:
-        if stored.verification not in {"verified", "stable"}:
+    def _record_support(
+        db,
+        stored: IncidentMemoryRecord,
+        *,
+        memory: IncidentMemory,
+        investigation_id: str,
+    ) -> None:
+        support_id = sha256(
+            f"{stored.id}:{investigation_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        support = db.get(MemorySupportRecord, f"memory_support_{support_id}")
+        if support is None:
+            db.add(
+                MemorySupportRecord(
+                    id=f"memory_support_{support_id}",
+                    memory_id=stored.id,
+                    investigation_id=investigation_id,
+                    verification=memory.verification,
+                    subject=str(memory.tags.get("subject", "")),
+                    predicate=str(memory.tags.get("predicate", "")),
+                    value=str(memory.tags.get("value", "")),
+                    provenance_ids=list(memory.provenance_ids),
+                )
+            )
             return
-        subject = stored.tags.get("subject")
-        predicate = stored.tags.get("predicate")
-        value = stored.tags.get("value")
+        state_rank = {"candidate": 0, "provisional": 1, "verified": 2, "stable": 3}
+        if state_rank.get(memory.verification, 0) > state_rank.get(
+            support.verification, 0
+        ):
+            support.verification = memory.verification
+        support.provenance_ids = list(
+            dict.fromkeys([*support.provenance_ids, *memory.provenance_ids])
+        )
+
+    @staticmethod
+    def _record_conflicts(
+        db,
+        stored: IncidentMemoryRecord,
+        *,
+        memory: IncidentMemory,
+        investigation_id: str,
+    ) -> None:
+        if memory.verification not in _VERIFIED_STATES:
+            return
+        subject = memory.tags.get("subject")
+        predicate = memory.tags.get("predicate")
+        value = memory.tags.get("value")
         if not subject or not predicate:
             return
         candidates = list(
             db.scalars(
-                select(IncidentMemoryRecord).where(
-                    IncidentMemoryRecord.id != stored.id,
-                    IncidentMemoryRecord.verification.in_(("verified", "stable")),
+                select(MemorySupportRecord).where(
+                    MemorySupportRecord.memory_id != stored.id,
+                    MemorySupportRecord.investigation_id == investigation_id,
+                    MemorySupportRecord.verification.in_(("verified", "stable")),
+                    MemorySupportRecord.subject == subject,
+                    MemorySupportRecord.predicate == predicate,
+                    MemorySupportRecord.value != value,
                 )
             )
         )
         for other in candidates:
-            if (
-                other.tags.get("subject") == subject
-                and other.tags.get("predicate") == predicate
-                and other.tags.get("value") != value
-            ):
-                left, right = sorted((stored.id, other.id))
-                exists = db.scalar(
-                    select(MemoryConflictRecord.id).where(
-                        MemoryConflictRecord.memory_id == left,
-                        MemoryConflictRecord.conflicting_memory_id == right,
+            left, right = sorted((stored.id, other.memory_id))
+            exists = db.scalar(
+                select(MemoryConflictRecord.id).where(
+                    MemoryConflictRecord.memory_id == left,
+                    MemoryConflictRecord.conflicting_memory_id == right,
+                )
+            )
+            if exists is None:
+                db.add(
+                    MemoryConflictRecord(
+                        id=f"memory_conflict_{uuid4().hex[:20]}",
+                        memory_id=left,
+                        conflicting_memory_id=right,
                     )
                 )
-                if exists is None:
-                    db.add(
-                        MemoryConflictRecord(
-                            id=f"memory_conflict_{uuid4().hex[:20]}",
-                            memory_id=left,
-                            conflicting_memory_id=right,
-                        )
-                    )
+
+    @staticmethod
+    def _has_pending_conflict(db, memory_id: str) -> bool:
+        return (
+            db.scalar(
+                select(MemoryConflictRecord.id).where(
+                    MemoryConflictRecord.status == "pending",
+                    or_(
+                        MemoryConflictRecord.memory_id == memory_id,
+                        MemoryConflictRecord.conflicting_memory_id == memory_id,
+                    ),
+                )
+            )
+            is not None
+        )
 
     def settle_investigation(
         self,
@@ -293,7 +645,12 @@ class PersistentIncidentMemoryRepository:
             memory = self.lifecycle.from_observation(
                 text=f"Experiment {experiment_id}: {evidence.summary} Evidence: {payload_text}",
                 evidence_type=evidence.evidence_type,
-                confidence=0.9 if evidence.evidence_type in {"metric", "allocation", "release", "business_event", "segment"} else 0.6,
+                confidence=(
+                    0.9
+                    if evidence.evidence_type
+                    in {"metric", "allocation", "release", "business_event", "segment"}
+                    else 0.6
+                ),
                 provenance_ids=(f"{investigation_id}_{evidence.id}",),
                 tags={
                     "product": "forensics",
@@ -314,6 +671,14 @@ class PersistentIncidentMemoryRepository:
             evidence_types={item.evidence_type for item in result.evidence},
             provenance_ids=tuple(f"{investigation_id}_{item.id}" for item in result.evidence),
             recovery_verified=False,
+            evidence_context=self._evidence_context(
+                (
+                    item.evidence_type,
+                    item.summary,
+                    item.payload,
+                )
+                for item in result.evidence
+            ),
         )
 
     def settle_diagnosis(
@@ -326,25 +691,23 @@ class PersistentIncidentMemoryRepository:
         evidence_types: set[str],
         provenance_ids: tuple[str, ...],
         recovery_verified: bool,
+        evidence_context: str = "",
     ) -> IncidentMemoryRecord:
-        semantic_key = f"root_cause:{root_cause}"
+        tags = diagnosis_memory_tags(
+            experiment_id=experiment_id,
+            root_cause=root_cause,
+        )
         memory = self.lifecycle.from_diagnosis(
             text=(
                 f"Forensics checkout conversion investigation {investigation_id} "
-                f"diagnosed root cause {root_cause}."
+                f"diagnosed root cause {root_cause}. "
+                f"Observed incident context: {evidence_context}"
             ),
             confidence=confidence,
             evidence_types=evidence_types,
             provenance_ids=provenance_ids,
             recovery_verified=recovery_verified,
-            tags={
-                "product": "forensics",
-                "experiment_id": experiment_id,
-                "subject": "checkout_payment",
-                "predicate": "root_cause",
-                "value": root_cause,
-                "semantic_key": semantic_key,
-            },
+            tags=tags,
         )
         return self.record(memory, investigation_id=investigation_id)
 
@@ -359,7 +722,12 @@ class PersistentIncidentMemoryRepository:
             memory = self.lifecycle.from_observation(
                 text=f"Experiment {experiment_id}: {evidence['summary']} Evidence: {payload_text}",
                 evidence_type=evidence_type,
-                confidence=0.9 if evidence_type in {"metric", "allocation", "release", "business_event", "segment"} else 0.6,
+                confidence=(
+                    0.9
+                    if evidence_type
+                    in {"metric", "allocation", "release", "business_event", "segment"}
+                    else 0.6
+                ),
                 provenance_ids=(str(evidence["id"]),),
                 tags={
                     "product": "forensics",
@@ -381,4 +749,22 @@ class PersistentIncidentMemoryRepository:
             evidence_types=evidence_types,
             provenance_ids=tuple(str(item["id"]) for item in detail.get("evidence", [])),
             recovery_verified=bool(detail.get("recovery_verified", False)),
+            evidence_context=self._evidence_context(
+                (
+                    str(item["evidence_type"]),
+                    str(item.get("summary", "")),
+                    dict(item.get("payload", {})),
+                )
+                for item in detail.get("evidence", [])
+            ),
         )
+
+    @staticmethod
+    def _evidence_context(
+        evidence_rows: Iterable[tuple[str, str, dict[str, Any]]],
+    ) -> str:
+        parts = []
+        for evidence_type, summary, payload in evidence_rows:
+            payload_text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+            parts.append(f"{evidence_type}: {summary} {payload_text}")
+        return " | ".join(parts)[:2_400]

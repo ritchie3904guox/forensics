@@ -276,10 +276,36 @@ class IncidentMemoryRecord(ExperimentBase):
     semantic_key: Mapped[str] = mapped_column(String(255), default="", index=True, nullable=False)
     support_count: Mapped[int] = mapped_column(default=1, nullable=False)
     support_investigation_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    verified_support_investigation_ids: Mapped[list[str]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
     supersedes_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     revision: Mapped[int] = mapped_column(default=1, nullable=False)
     indexed_revision: Mapped[int] = mapped_column(default=0, nullable=False)
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MemorySupportRecord(ExperimentBase):
+    __tablename__ = "memory_supports"
+    __table_args__ = (
+        UniqueConstraint(
+            "memory_id",
+            "investigation_id",
+            name="uq_memory_support_investigation",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    memory_id: Mapped[str] = mapped_column(
+        ForeignKey("incident_memories.id", ondelete="CASCADE"), index=True
+    )
+    investigation_id: Mapped[str] = mapped_column(String(80), index=True)
+    verification: Mapped[str] = mapped_column(String(24), index=True)
+    subject: Mapped[str] = mapped_column(String(255), default="", index=True)
+    predicate: Mapped[str] = mapped_column(String(120), default="")
+    value: Mapped[str] = mapped_column(String(255), default="")
+    provenance_ids: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class MemoryConflictRecord(ExperimentBase):
@@ -376,6 +402,7 @@ class ExperimentStore:
             for model in (
                 EvaluationRunRecord,
                 MemoryConflictRecord,
+                MemorySupportRecord,
                 IncidentMemoryRecord,
                 InvestigationEventRecord,
                 ActionExecutionRecord,

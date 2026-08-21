@@ -46,6 +46,8 @@ WEIGHT_FILES = [
     "pytorch_model.bin",
     "pytorch_model.bin.index.json",
 ]
+SAFE_WEIGHT_PATTERNS = ["*.safetensors", "*.safetensors.index.json"]
+BIN_WEIGHT_PATTERNS = ["pytorch_model*.bin", "pytorch_model*.bin.index.json"]
 CORE_MODEL_FILES = ["config.json", "tokenizer_config.json"]
 TOKENIZER_FILES = ["tokenizer.json", "sentencepiece.bpe.model", "spiece.model", "vocab.txt"]
 
@@ -72,6 +74,10 @@ def local_model_path(repo_id: str, root: Path) -> Path:
     return root / repo_id.split("/")[-1]
 
 
+def _has_model_weights(path: Path) -> bool:
+    return any(path.glob("*.safetensors")) or any(path.glob("pytorch_model*.bin"))
+
+
 def ensure_model_snapshot(repo_id: str, root: Path) -> str:
     if snapshot_download is None:
         raise RuntimeError("huggingface_hub is required for local embedding models")
@@ -79,23 +85,28 @@ def ensure_model_snapshot(repo_id: str, root: Path) -> str:
     if supplied_path.is_dir() and (
         all((supplied_path / name).exists() for name in CORE_MODEL_FILES)
         and any((supplied_path / name).exists() for name in TOKENIZER_FILES)
-        and any((supplied_path / name).exists() for name in WEIGHT_FILES)
+        and _has_model_weights(supplied_path)
     ):
         return str(supplied_path)
     target = local_model_path(repo_id, root)
-    weights = [target / name for name in WEIGHT_FILES]
     if (
         all((target / name).exists() for name in CORE_MODEL_FILES)
         and any((target / name).exists() for name in TOKENIZER_FILES)
-        and any(path.exists() for path in weights)
+        and _has_model_weights(target)
     ):
         return str(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     snapshot_download(
         repo_id=repo_id,
         local_dir=str(target),
-        allow_patterns=MODEL_FILES + WEIGHT_FILES,
+        allow_patterns=MODEL_FILES + SAFE_WEIGHT_PATTERNS,
     )
+    if not _has_model_weights(target):
+        snapshot_download(
+            repo_id=repo_id,
+            local_dir=str(target),
+            allow_patterns=MODEL_FILES + BIN_WEIGHT_PATTERNS,
+        )
     return str(target)
 
 
@@ -269,19 +280,33 @@ class BgeM3Embedder:
 
 
 class BgeReranker:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        model_name: str | None = None,
+        model_dir: Path | None = None,
+        device: str | None = None,
+        batch_size: int | None = None,
+        max_length: int | None = None,
+    ) -> None:
         import torch
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-        model_path = ensure_model_snapshot(settings.reranker_model, settings.reranker_model_dir)
+        self.model_name = model_name or settings.reranker_model
+        self.batch_size = batch_size if batch_size is not None else settings.reranker_batch_size
+        configured_max_length = max_length if max_length is not None else settings.reranker_max_length
+        model_path = ensure_model_snapshot(
+            self.model_name,
+            model_dir or settings.reranker_model_dir,
+        )
         self.torch = torch
-        self.device = resolve_device(settings.reranker_device.lower(), torch)
+        self.device = resolve_device((device or settings.reranker_device).lower(), torch)
         self.tokenizer = AutoTokenizer.from_pretrained(model_path, use_fast=True)
         self.model = AutoModelForSequenceClassification.from_pretrained(model_path)
         self.model.to(self.device)
         self.model.eval()
         self.max_length = effective_model_max_length(
-            settings.reranker_max_length,
+            configured_max_length,
             getattr(self.tokenizer, "model_max_length", None),
             getattr(self.model.config, "max_position_embeddings", None),
         )
@@ -291,8 +316,8 @@ class BgeReranker:
             return []
         scores: list[float] = []
         pairs = [[query, passage] for passage in passages]
-        for start in range(0, len(pairs), settings.reranker_batch_size):
-            batch_pairs = pairs[start : start + settings.reranker_batch_size]
+        for start in range(0, len(pairs), self.batch_size):
+            batch_pairs = pairs[start : start + self.batch_size]
             batch = self.tokenizer(
                 batch_pairs,
                 padding=True,

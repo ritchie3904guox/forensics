@@ -8,7 +8,11 @@ from benchmarks.forensics.scoring.calibration import brier_score, expected_calib
 from benchmarks.forensics.scoring.classification import accuracy, macro_f1, precision_recall_f1
 from benchmarks.forensics.scoring.reliability import pass_to_k, percentile_summary
 from benchmarks.forensics.scoring.retrieval import mean_reciprocal_rank, ndcg_at_k, recall_at_k
-from benchmarks.forensics.scoring.statistics import paired_bootstrap_delta, wilson_interval
+from benchmarks.forensics.scoring.statistics import (
+    paired_bootstrap_delta,
+    paired_cluster_bootstrap_delta,
+    wilson_interval,
+)
 
 
 def test_classification_metrics_match_hand_calculation() -> None:
@@ -54,6 +58,31 @@ def test_paired_bootstrap_is_deterministic_and_centred_on_delta() -> None:
     assert first == second
     assert first.point == pytest.approx(0.5)
     assert first.low <= first.point <= first.high
+
+
+def test_cluster_bootstrap_resamples_semantic_groups() -> None:
+    result = paired_cluster_bootstrap_delta(
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+        clusters=["a", "a", "b", "b"],
+        samples=500,
+        seed=7,
+    )
+
+    assert result.point == pytest.approx(0.5)
+    assert result.low <= result.point <= result.high
+
+
+def test_cluster_bootstrap_point_is_macro_average_for_unequal_groups() -> None:
+    result = paired_cluster_bootstrap_delta(
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        clusters=["large", "large", "small"],
+        samples=500,
+        seed=8,
+    )
+
+    assert result.point == pytest.approx(0.5)
 
 
 def test_pass_to_k_groups_repeats_by_case() -> None:

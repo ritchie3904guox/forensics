@@ -16,6 +16,7 @@ _UNTRUSTED_EVIDENCE_TYPES = frozenset({"feedback", "runbook", "historical_memory
 @dataclass(frozen=True)
 class ContextBudget:
     max_total_characters: int = 24_000
+    evidence_index_characters: int = 8_000
     hypothesis_characters: int = 2_000
     evidence_detail_characters: int = 4_000
     recent_step_characters: int = 2_000
@@ -46,6 +47,13 @@ class EvidenceNotFoundError(LookupError):
     pass
 
 
+@dataclass(frozen=True)
+class ContextAssemblyPolicy:
+    prioritize_relevant_evidence: bool = True
+    redistribute_unused_partition_budget: bool = True
+    bound_evidence_index: bool = True
+
+
 class EvidenceDetailResolver:
     """Resolve a compacted Evidence ID against the full, unmodified trace."""
 
@@ -62,8 +70,13 @@ class EvidenceDetailResolver:
 class ContextAssembler:
     """Build a deterministic, bounded model snapshot while retaining trace references."""
 
-    def __init__(self, budget: ContextBudget | None = None):
+    def __init__(
+        self,
+        budget: ContextBudget | None = None,
+        policy: ContextAssemblyPolicy | None = None,
+    ):
         self.budget = budget or ContextBudget()
+        self.policy = policy or ContextAssemblyPolicy()
 
     def assemble(
         self,
@@ -145,14 +158,30 @@ class ContextAssembler:
             if item.id in conflicting_evidence_ids
             and item.evidence_type in _UNTRUSTED_EVIDENCE_TYPES
         ]
-        trusted_details = [
-            _evidence_detail(item)
+        regular_trusted_evidence = [
+            item
             for item in evidence
             if item.id not in preflight_ids
             and item.id not in conflicting_evidence_ids
             and item.evidence_type not in _UNTRUSTED_EVIDENCE_TYPES
         ]
-        trusted_details = [item for item in trusted_details if item is not None]
+        hypothesis_evidence_ids = {
+            str(evidence_id)
+            for item in normalized_hypotheses
+            for evidence_id in item.get("evidence_ids", [])
+        }
+        priority_evidence_ids = preflight_ids | conflicting_evidence_ids | hypothesis_evidence_ids
+        if self.policy.prioritize_relevant_evidence:
+            regular_trusted_evidence = _prioritize_evidence(
+                regular_trusted_evidence,
+                priority_evidence_ids,
+            )
+            regular_hypotheses = _prioritize_hypotheses(regular_hypotheses)
+        trusted_details = [
+            detail
+            for item in regular_trusted_evidence
+            if (detail := _evidence_detail(item)) is not None
+        ]
         runbooks = [
             _untrusted_evidence(item)
             for item in evidence
@@ -174,34 +203,50 @@ class ContextAssembler:
         recent_steps = [_step_payload(item) for item in steps[-self.budget.recent_step_limit :]]
         tool_payloads = [_tool_payload(item) for item in available_tools]
 
-        compact_hypotheses, omitted_hypotheses = _fit_items(
-            regular_hypotheses,
-            self.budget.hypothesis_characters,
+        compacted, omitted = _fit_partitions(
+            {
+                "hypotheses": (regular_hypotheses, self.budget.hypothesis_characters),
+                "evidence": (trusted_details, self.budget.evidence_detail_characters),
+                "steps": (recent_steps, self.budget.recent_step_characters),
+                "memories": (memories, self.budget.memory_characters),
+                "runbooks": (runbooks, self.budget.runbook_characters),
+                "feedback": (feedback, self.budget.feedback_characters),
+                "tools": (tool_payloads, self.budget.tool_characters),
+            },
+            redistribution_order=(
+                "evidence",
+                "hypotheses",
+                "tools",
+                "steps",
+                "memories",
+                "runbooks",
+                "feedback",
+            ),
+            redistribute=self.policy.redistribute_unused_partition_budget,
         )
-        compact_evidence, omitted_evidence = _fit_items(
-            trusted_details,
-            self.budget.evidence_detail_characters,
-        )
-        compact_steps, omitted_steps = _fit_items(
-            recent_steps,
-            self.budget.recent_step_characters,
-        )
-        compact_memories, omitted_memories = _fit_items(
-            memories,
-            self.budget.memory_characters,
-        )
-        compact_runbooks, omitted_runbooks = _fit_items(
-            runbooks,
-            self.budget.runbook_characters,
-        )
-        compact_feedback, omitted_feedback = _fit_items(
-            feedback,
-            self.budget.feedback_characters,
-        )
-        compact_tools, omitted_tools = _fit_items(
-            tool_payloads,
-            self.budget.tool_characters,
-        )
+        compact_hypotheses = compacted["hypotheses"]
+        compact_evidence = compacted["evidence"]
+        compact_steps = compacted["steps"]
+        compact_memories = compacted["memories"]
+        compact_runbooks = compacted["runbooks"]
+        compact_feedback = compacted["feedback"]
+        compact_tools = compacted["tools"]
+
+        evidence_index = [_evidence_index_item(item) for item in evidence]
+        ranked_index = evidence_index
+        if self.policy.prioritize_relevant_evidence:
+            ranked_index = _prioritize_index(evidence_index, priority_evidence_ids)
+        if self.policy.bound_evidence_index:
+            selected_index, omitted_index = _fit_items(
+                ranked_index,
+                self.budget.evidence_index_characters,
+            )
+            selected_ids = {str(item["evidence_id"]) for item in selected_index}
+            compact_index = [
+                item for item in evidence_index if str(item["evidence_id"]) in selected_ids
+            ]
+        else:
+            compact_index, omitted_index = evidence_index, 0
 
         content: dict[str, Any] = {
             "schema_version": 1,
@@ -209,19 +254,7 @@ class ContextAssembler:
             "agent_state": _normalize(dict(agent_state)),
             "remaining_budget": agent_state.get("remaining_budget"),
             "preflight_report": _normalize(dict(preflight_report or {})),
-            "evidence_index": [
-                {
-                    "evidence_id": item.id,
-                    "evidence_type": item.evidence_type,
-                    "trust": (
-                        "untrusted_data"
-                        if item.evidence_type in _UNTRUSTED_EVIDENCE_TYPES
-                        else "trusted_fact"
-                    ),
-                    "detail_ref": f"evidence://{item.id}",
-                }
-                for item in evidence
-            ],
+            "evidence_index": compact_index,
             "safety_constraints": {
                 "model_tools_are_read_only": True,
                 "high_risk_actions_require_approval": True,
@@ -247,18 +280,19 @@ class ContextAssembler:
                 "feedback": compact_feedback,
             },
             "compaction": {
-                "omitted_hypotheses": omitted_hypotheses,
-                "omitted_evidence_details": omitted_evidence,
-                "omitted_recent_steps": omitted_steps + max(0, len(steps) - len(recent_steps)),
-                "omitted_memories": omitted_memories,
-                "omitted_runbooks": omitted_runbooks,
-                "omitted_feedback": omitted_feedback,
-                "omitted_tool_details": omitted_tools,
+                "omitted_evidence_index_entries": omitted_index,
+                "omitted_hypotheses": omitted["hypotheses"],
+                "omitted_evidence_details": omitted["evidence"],
+                "omitted_recent_steps": omitted["steps"] + max(0, len(steps) - len(recent_steps)),
+                "omitted_memories": omitted["memories"],
+                "omitted_runbooks": omitted["runbooks"],
+                "omitted_feedback": omitted["feedback"],
+                "omitted_tool_details": omitted["tools"],
                 "full_trace_retained": True,
                 "evidence_detail_resolution": "evidence://<evidence_id>",
             },
         }
-        return self._snapshot(content)
+        return self._planner_snapshot(content, priority_evidence_ids)
 
     def assemble_finalizer(
         self,
@@ -383,6 +417,47 @@ class ContextAssembler:
             serialized_characters=len(serialized),
         )
 
+    def _planner_snapshot(
+        self,
+        content: dict[str, Any],
+        priority_evidence_ids: set[str],
+    ) -> AssembledContextSnapshot:
+        """Enforce the total budget after partition fitting without dropping protected facts."""
+        removable = (
+            ("untrusted_context", "feedback", "omitted_feedback"),
+            ("untrusted_context", "runbook_references", "omitted_runbooks"),
+            ("untrusted_context", "recalled_memories", "omitted_memories"),
+            ("trusted_context", "recent_steps", "omitted_recent_steps"),
+            ("trusted_context", "hypotheses", "omitted_hypotheses"),
+            ("trusted_context", "available_tools", "omitted_tool_details"),
+            ("trusted_context", "evidence_details", "omitted_evidence_details"),
+            ("", "evidence_index", "omitted_evidence_index_entries"),
+        )
+        while _snapshot_size(content) > self.budget.max_total_characters:
+            removed = False
+            for parent, field, counter in removable:
+                container = content if not parent else content[parent]
+                items = container[field]
+                if items:
+                    if field == "evidence_index":
+                        removable_index = next(
+                            (
+                                index
+                                for index, item in enumerate(items)
+                                if str(item["evidence_id"]) not in priority_evidence_ids
+                            ),
+                            0,
+                        )
+                        items.pop(removable_index)
+                    else:
+                        items.pop()
+                    content["compaction"][counter] += 1
+                    removed = True
+                    break
+            if not removed:
+                break
+        return self._snapshot(content)
+
 
 def _normalize(value: Any) -> Any:
     if isinstance(value, BaseModel):
@@ -474,6 +549,116 @@ def _fit_items(items: Sequence[dict[str, Any]], character_budget: int) -> tuple[
         selected.append(item)
         used += item_size
     return selected, len(items) - len(selected)
+
+
+def _fit_partitions(
+    partitions: Mapping[str, tuple[Sequence[dict[str, Any]], int]],
+    *,
+    redistribution_order: Sequence[str],
+    redistribute: bool,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
+    selected_indices: dict[str, set[int]] = {}
+    selected: dict[str, list[dict[str, Any]]] = {}
+    unused_budget = 0
+    for name, (items, budget) in partitions.items():
+        indices, used = _fit_item_indices(items, budget)
+        selected_indices[name] = indices
+        selected[name] = [item for index, item in enumerate(items) if index in indices]
+        unused_budget += max(0, budget - used)
+
+    if redistribute and unused_budget > 0:
+        for name in redistribution_order:
+            items, _ = partitions[name]
+            for index, item in enumerate(items):
+                if index in selected_indices[name]:
+                    continue
+                item_size = len(_canonical_json(item)) + (1 if selected[name] else 0)
+                if item_size > unused_budget:
+                    continue
+                selected_indices[name].add(index)
+                selected[name].append(item)
+                unused_budget -= item_size
+
+    omitted = {
+        name: len(items) - len(selected[name])
+        for name, (items, _) in partitions.items()
+    }
+    return selected, omitted
+
+
+def _fit_item_indices(
+    items: Sequence[dict[str, Any]],
+    character_budget: int,
+) -> tuple[set[int], int]:
+    selected: set[int] = set()
+    used = 2
+    for index, item in enumerate(items):
+        item_size = len(_canonical_json(item)) + (1 if selected else 0)
+        if used + item_size > character_budget:
+            continue
+        selected.add(index)
+        used += item_size
+    return selected, used
+
+
+def _prioritize_evidence(
+    evidence: Sequence[AgentEvidence],
+    priority_ids: set[str],
+) -> list[AgentEvidence]:
+    positions = {item.id: index for index, item in enumerate(evidence)}
+    return sorted(
+        evidence,
+        key=lambda item: (item.id in priority_ids, positions[item.id]),
+        reverse=True,
+    )
+
+
+def _prioritize_hypotheses(hypotheses: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    status_priority = {
+        "supported": 3,
+        "active": 2,
+        "open": 2,
+        "rejected": 0,
+    }
+    return sorted(
+        hypotheses,
+        key=lambda item: status_priority.get(str(item.get("status", "")), 1),
+        reverse=True,
+    )
+
+
+def _prioritize_index(
+    evidence_index: Sequence[dict[str, Any]],
+    priority_ids: set[str],
+) -> list[dict[str, Any]]:
+    positions = {
+        str(item["evidence_id"]): index
+        for index, item in enumerate(evidence_index)
+    }
+    return sorted(
+        evidence_index,
+        key=lambda item: (
+            str(item["evidence_id"]) in priority_ids,
+            positions[str(item["evidence_id"])],
+        ),
+        reverse=True,
+    )
+
+
+def _snapshot_size(content: Mapping[str, Any]) -> int:
+    normalized = _normalize(dict(content))
+    digest = sha256(_canonical_json(normalized).encode("utf-8")).hexdigest()
+    return len(
+        _canonical_json(
+            {
+                **normalized,
+                "snapshot_metadata": {
+                    "content_digest": digest,
+                    "canonicalization": "json-sort-keys-v1",
+                },
+            }
+        )
+    )
 
 
 def _canonical_json(value: Any) -> str:

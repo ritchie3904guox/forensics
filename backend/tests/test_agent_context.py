@@ -6,6 +6,7 @@ import pytest
 
 from app.agent_context import (
     ContextAssembler,
+    ContextAssemblyPolicy,
     ContextBudget,
     ContextBudgetExceeded,
     EvidenceDetailResolver,
@@ -211,3 +212,97 @@ def test_finalizer_refuses_to_silently_compact_required_evidence() -> None:
             preflight_report={"mandatory_evidence_ids": ["ev_1"]},
             required_evidence_ids=("ev_1",),
         )
+
+
+def test_unused_partition_budget_is_reallocated_to_evidence() -> None:
+    items = tuple(evidence(index, text="important evidence " * 20) for index in range(1, 16))
+    steps = tuple(step(index, f"ev_{index}") for index in range(1, 16))
+    budget = ContextBudget(
+        max_total_characters=24_000,
+        evidence_detail_characters=600,
+        memory_characters=3_000,
+        runbook_characters=3_000,
+        feedback_characters=2_000,
+    )
+    arguments = {
+        "agent_state": {"remaining_budget": 5.0},
+        "available_tools": (),
+        "evidence": items,
+        "hypotheses": (),
+        "steps": steps,
+        "recalled_memories": (),
+        "approval_state": {},
+    }
+
+    current = ContextAssembler(budget).assemble(**arguments)
+    fixed = ContextAssembler(
+        budget,
+        ContextAssemblyPolicy(redistribute_unused_partition_budget=False),
+    ).assemble(**arguments)
+
+    assert len(current.payload["trusted_context"]["evidence_details"]) > len(
+        fixed.payload["trusted_context"]["evidence_details"]
+    )
+
+
+def test_referenced_and_recent_evidence_are_prioritized_under_pressure() -> None:
+    items = tuple(evidence(index, text="large detail " * 40) for index in range(1, 31))
+    steps = tuple(step(index, f"ev_{index}") for index in range(1, 31))
+    snapshot = ContextAssembler(
+        ContextBudget(
+            max_total_characters=18_000,
+            evidence_detail_characters=1_200,
+            memory_characters=100,
+            runbook_characters=100,
+            feedback_characters=100,
+        )
+    ).assemble(
+        agent_state={"remaining_budget": 5.0},
+        available_tools=(),
+        evidence=items,
+        hypotheses=(
+            {
+                "hypothesis_id": "priority",
+                "status": "supported",
+                "summary": "Referenced evidence must remain visible.",
+                "evidence_ids": ["ev_2"],
+            },
+        ),
+        steps=steps,
+        recalled_memories=(),
+        approval_state={},
+    )
+
+    retained = {
+        item["evidence_id"]
+        for item in snapshot.payload["trusted_context"]["evidence_details"]
+    }
+    assert "ev_2" in retained
+    assert any(f"ev_{index}" in retained for index in range(25, 31))
+
+
+def test_large_planner_context_bounds_the_evidence_index_and_total_snapshot() -> None:
+    items = tuple(evidence(index) for index in range(1, 221))
+    steps = tuple(step(index, f"ev_{index}") for index in range(1, 221))
+    snapshot = ContextAssembler().assemble(
+        agent_state={"remaining_budget": 5.0},
+        available_tools=(),
+        evidence=items,
+        hypotheses=(
+            {
+                "hypothesis_id": "priority",
+                "status": "supported",
+                "summary": "Keep the referenced early evidence indexed.",
+                "evidence_ids": ["ev_2"],
+            },
+        ),
+        steps=steps,
+        recalled_memories=(),
+        approval_state={},
+    )
+
+    indexed = {item["evidence_id"] for item in snapshot.payload["evidence_index"]}
+    assert snapshot.serialized_characters <= 24_000
+    assert snapshot.payload["compaction"]["omitted_evidence_index_entries"] > 0
+    assert "ev_2" in indexed
+    assert "ev_220" in indexed

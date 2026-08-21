@@ -48,6 +48,38 @@ def paired_bootstrap_delta(
     )
 
 
+def paired_cluster_bootstrap_delta(
+    baseline: Sequence[float],
+    current: Sequence[float],
+    *,
+    clusters: Sequence[str],
+    samples: int,
+    seed: int,
+) -> ConfidenceInterval:
+    """Bootstrap paired deltas by cluster so paraphrases are not treated as independent."""
+
+    if not baseline or len(baseline) != len(current) or len(baseline) != len(clusters):
+        raise ValueError("Paired samples and clusters must have the same non-zero length")
+    if samples < 100:
+        raise ValueError("At least 100 bootstrap samples are required")
+    grouped: dict[str, list[float]] = {}
+    for left, right, cluster in zip(baseline, current, clusters, strict=True):
+        grouped.setdefault(cluster, []).append(right - left)
+    cluster_means = [sum(values) / len(values) for values in grouped.values()]
+    point = sum(cluster_means) / len(cluster_means)
+    rng = Random(seed)
+    bootstrapped = sorted(
+        sum(cluster_means[rng.randrange(len(cluster_means))] for _ in cluster_means)
+        / len(cluster_means)
+        for _ in range(samples)
+    )
+    return ConfidenceInterval(
+        point=point,
+        low=_quantile(bootstrapped, 0.025),
+        high=_quantile(bootstrapped, 0.975),
+    )
+
+
 def _quantile(values: Sequence[float], quantile: float) -> float:
     position = (len(values) - 1) * quantile
     lower = int(position)

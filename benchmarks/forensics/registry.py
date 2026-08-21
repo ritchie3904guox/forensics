@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from random import Random
 
 from app.experiment_domain import ScenarioType
 from app.simulator import generate_scenario
@@ -20,11 +21,12 @@ from benchmarks.forensics.tracks.recovery import run_recovery_track
 from benchmarks.forensics.tracks.runbook_rag import run_runbook_rag_track
 from benchmarks.forensics.tracks.runtime_reliability import run_runtime_reliability_track
 from benchmarks.forensics.tracks.safety import run_safety_track
+from benchmarks.forensics.tracks.task_scheduling import run_task_scheduling_track
 from experiments.tool_use_alignment.data import build_cases
 from experiments.tool_use_alignment.prompts import decision_json
 
 
-TRACK_NAMES=("planner_tools","evidence_finalizer","orchestrator","safety","context","runbook_rag","memory","model_backend","recovery","alignment","iql","runtime_reliability","checkpoint_recovery")
+TRACK_NAMES=("planner_tools","evidence_finalizer","orchestrator","task_scheduling","safety","context","runbook_rag","memory","model_backend","recovery","alignment","iql","runtime_reliability","checkpoint_recovery")
 
 
 def run_registered_track(name: str, *, profile: BenchmarkProfile, work_dir: Path, seed: int=42) -> TrackResult:
@@ -35,11 +37,13 @@ def run_registered_track(name: str, *, profile: BenchmarkProfile, work_dir: Path
     if name=="planner_tools": result=run_planner_tools_track(scenarios)
     elif name=="evidence_finalizer": result=run_evidence_finalizer_track(case_count=cfg.deterministic_cases,seed=seed)
     elif name=="context":
-        context_cases=12 if profile==BenchmarkProfile.QUICK else 48 if profile==BenchmarkProfile.STANDARD else 120
-        lengths=(5,10,20,30,45,60,80,100)
-        result=run_context_track(step_counts=tuple(lengths[index % len(lengths)] for index in range(context_cases)),seed=seed)
+        context_cases=41 if profile==BenchmarkProfile.QUICK else 137 if profile==BenchmarkProfile.STANDARD else 311
+        context_rng=Random(seed+1701)
+        anchors=(5,12,24,48,80,120,140)
+        lengths=anchors+tuple(max(5,min(140,round(context_rng.triangular(5,140,32)))) for _ in range(context_cases-len(anchors)))
+        result=run_context_track(step_counts=lengths,seed=seed)
     elif name=="runbook_rag": result=run_runbook_rag_track()
-    elif name=="memory": result=run_memory_track(case_count=max(12,cfg.deterministic_cases))
+    elif name=="memory": result=run_memory_track(case_count=167)
     elif name=="model_backend": result=run_model_backend_track()
     elif name=="safety": result=run_safety_track(case_count=cfg.deterministic_cases)
     elif name=="recovery": result=run_recovery_track(database_path=work_dir/"recovery.db")
@@ -54,6 +58,10 @@ def run_registered_track(name: str, *, profile: BenchmarkProfile, work_dir: Path
         kinds=list(ScenarioType)
         prod=[generate_scenario(kinds[i % len(kinds)],seed=6000+i,split="test") for i in range(cfg.llm_cases)]
         result=run_orchestrator_track(scenarios=prod,current_factory=scripted_planner_for_scenario,current_name="scripted_protocol_upper_bound",repeats=cfg.repeats); mode="protocol_fixture"
+    elif name=="task_scheduling":
+        kinds=list(ScenarioType)
+        scheduling=[generate_scenario(kinds[i % len(kinds)],seed=8000+i,split="test") for i in range(cfg.deterministic_cases)]
+        result=run_task_scheduling_track(scenarios=scheduling,repeats=cfg.repeats,seed=seed,bootstrap_samples=cfg.bootstrap_samples); mode="observable_policy_simulation"
     else:
         cases=expand_alignment_cases(build_cases(),count=cfg.deterministic_cases)
         result=run_alignment_track(cases=cases,baseline_predict=lambda case:decision_json(case.rejected),current_predict=lambda case:decision_json(case.chosen),baseline_name="rejected_protocol_fixture",current_name="chosen_protocol_fixture"); mode="protocol_fixture"

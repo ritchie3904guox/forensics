@@ -78,11 +78,14 @@ $runId="20260809-fake-client-v2"
 .\.demo-venv\Scripts\python.exe -m benchmarks.forensics.cli `
   run-live-rag --profile standard --run-id 20260808-standard-v1 `
   --qdrant-url http://127.0.0.1:6333 `
-  --model artifacts\models\bge-m3-min `
-  --dimension 1024 --model-dir artifacts\models --device cpu
+  --model artifacts\models\bge-m3 `
+  --dimension 1024 --model-dir artifacts\models --device cpu `
+  --reranker-model artifacts\models\bge-reranker-base `
+  --reranker-model-dir artifacts\models --reranker-device cpu `
+  --rerank-top-k 3 --rerank-min-margin 0.15
 ```
 
-runner 用 `RunbookIndexBuilder` 建影子 collection，创建 payload index，原子切换 alias，再由 `QdrantRunbookIndex` 执行 hybrid dense+sparse 查询。Qdrant 或模型不可用时命令失败，不能改用内存索引后仍标记 `live_service_model`。
+runner 同时构建独立 Naive RAG 基线和生产 Hybrid 索引。Naive 使用固定窗口、BGE-M3 单向量和 Qdrant cosine Top-5，不调用 `QdrantRunbookIndex`；生产链路使用 `RunbookIndexBuilder` 建影子 collection并执行 BM25、正文 dense、标题 dense 与 RRF 融合。评测按生产 Top-5 报告 Recall@5、MRR@5、graded nDCG@5、无答案误召率和 P50/P95。Qdrant 或模型不可用时命令失败，不能改用内存索引后仍标记 `live_service_model`。
 
 ## 6. SFT/DPO 与真实推理
 

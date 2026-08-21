@@ -18,11 +18,13 @@ from qdrant_client import QdrantClient, models
 DENSE_VECTOR_NAME = "dense"
 TITLE_DENSE_VECTOR_NAME = "title_dense"
 SPARSE_VECTOR_NAME = "sparse"
-MANIFEST_SCHEMA_VERSION = 2
+MANIFEST_SCHEMA_VERSION = 3
 MANIFEST_KIND = "index_manifest"
 CHUNKING_SCHEMA_VERSION = 2
 DEFAULT_MAX_CHUNK_CHARACTERS = 600
 DEFAULT_OVERLAP_CHARACTERS = 90
+BM25_TOKENIZER_LEGACY = "jieba_v1"
+BM25_TOKENIZER_IDENTIFIERS = "jieba_identifiers_v2"
 PAYLOAD_INDEXES: dict[str, models.PayloadSchemaType] = {
     "kind": models.PayloadSchemaType.KEYWORD,
     "document_id": models.PayloadSchemaType.KEYWORD,
@@ -303,9 +305,30 @@ def chunk_runbooks(
     return chunks
 
 
+def _legacy_bm25_tokens(text: str) -> list[str]:
+    return [token.strip().lower() for token in jieba.cut_for_search(text) if token.strip()] or ["__empty__"]
+
+
 def _bm25_tokens(text: str) -> list[str]:
-    tokens = [token.strip().lower() for token in jieba.cut_for_search(text) if token.strip()]
+    """Preserve lexical term frequency while supplementing identifiers Jieba may miss."""
+
+    lexical = _legacy_bm25_tokens(text)
+    if lexical == ["__empty__"]:
+        lexical = []
+    lexical_counts = Counter(lexical)
+    identifier_counts = Counter(re.findall(r"[a-zA-Z0-9_./:-]+", text.lower()))
+    tokens = list(lexical)
+    for token, count in identifier_counts.items():
+        tokens.extend([token] * max(count - lexical_counts[token], 0))
     return tokens or ["__empty__"]
+
+
+def _bm25_tokenizer(name: str) -> Callable[[str], list[str]]:
+    if name == BM25_TOKENIZER_LEGACY:
+        return _legacy_bm25_tokens
+    if name == BM25_TOKENIZER_IDENTIFIERS:
+        return _bm25_tokens
+    raise ValueError(f"Unsupported BM25 tokenizer: {name}")
 
 
 class BM25SparseEncoder:
@@ -315,18 +338,29 @@ class BM25SparseEncoder:
         vocabulary: Mapping[str, int],
         idf: Mapping[str, float],
         average_document_length: float,
+        tokenizer_name: str = BM25_TOKENIZER_IDENTIFIERS,
         k1: float = 1.5,
         b: float = 0.75,
     ):
         self.vocabulary = dict(vocabulary)
         self.idf = dict(idf)
         self.average_document_length = average_document_length
+        self.tokenizer_name = tokenizer_name
+        self.tokenize = _bm25_tokenizer(tokenizer_name)
         self.k1 = k1
         self.b = b
 
     @classmethod
-    def fit(cls, texts: Sequence[str], *, k1: float = 1.5, b: float = 0.75) -> "BM25SparseEncoder":
-        tokenized = [_bm25_tokens(text) for text in texts]
+    def fit(
+        cls,
+        texts: Sequence[str],
+        *,
+        tokenizer_name: str = BM25_TOKENIZER_IDENTIFIERS,
+        k1: float = 1.5,
+        b: float = 0.75,
+    ) -> "BM25SparseEncoder":
+        tokenizer = _bm25_tokenizer(tokenizer_name)
+        tokenized = [tokenizer(text) for text in texts]
         document_count = len(tokenized)
         if not document_count:
             raise ValueError("BM25 requires at least one document")
@@ -343,12 +377,13 @@ class BM25SparseEncoder:
             vocabulary=vocabulary,
             idf=idf,
             average_document_length=average_length,
+            tokenizer_name=tokenizer_name,
             k1=k1,
             b=b,
         )
 
-    def encode(self, text: str) -> SparseEncoding:
-        tokens = _bm25_tokens(text)
+    def encode_document(self, text: str) -> SparseEncoding:
+        tokens = self.tokenize(text)
         frequencies = Counter(token for token in tokens if token in self.vocabulary)
         length_normalizer = self.k1 * (
             1.0 - self.b + self.b * len(tokens) / max(self.average_document_length, 1.0)
@@ -365,9 +400,29 @@ class BM25SparseEncoder:
             values=[float(value) for _, value in weighted],
         )
 
+    def encode_query(self, text: str) -> SparseEncoding:
+        """Encode a BM25 query without applying document length normalization twice."""
+
+        indices = sorted(
+            {
+                self.vocabulary[token]
+                for token in self.tokenize(text)
+                if token in self.vocabulary
+            }
+        )
+        return SparseEncoding(indices=indices, values=[1.0] * len(indices))
+
+    def encode(self, text: str) -> SparseEncoding:
+        """Backward-compatible alias for document-side BM25 encoding."""
+
+        return self.encode_document(text)
+
     def to_manifest(self) -> dict[str, Any]:
         return {
             "name": "bm25",
+            "document_weighting": "bm25_tf_idf",
+            "query_weighting": "binary",
+            "tokenizer": self.tokenizer_name,
             "vocabulary": self.vocabulary,
             "idf": self.idf,
             "average_document_length": self.average_document_length,
@@ -383,6 +438,7 @@ class BM25SparseEncoder:
             vocabulary={str(key): int(value) for key, value in dict(manifest["vocabulary"]).items()},
             idf={str(key): float(value) for key, value in dict(manifest["idf"]).items()},
             average_document_length=float(manifest["average_document_length"]),
+            tokenizer_name=str(manifest.get("tokenizer", BM25_TOKENIZER_LEGACY)),
             k1=float(manifest["k1"]),
             b=float(manifest["b"]),
         )
@@ -470,6 +526,7 @@ def validate_runbook_collection(
     alias: str,
     expected_dense_dimension: int,
     *,
+    expected_dense_model: str | None = None,
     require_payload_indexes: bool = True,
 ) -> dict[str, Any]:
     info = client.get_collection(collection_name)
@@ -493,6 +550,10 @@ def validate_runbook_collection(
         raise ValueError("Runbook sparse vector manifest does not match")
     if int(manifest.get("dense_dimension", 0)) != expected_dense_dimension:
         raise ValueError("Runbook dense dimension manifest does not match")
+    if expected_dense_model and manifest.get("dense_model") != expected_dense_model:
+        raise ValueError("Runbook dense model manifest does not match")
+    if int(manifest.get("document_count", 0)) < 1 or int(manifest.get("chunk_count", 0)) < 1:
+        raise ValueError("Runbook index manifest contains invalid corpus counts")
     title_vector_name = manifest.get("title_dense_vector_name")
     if title_vector_name:
         title_dense = vectors.get(str(title_vector_name)) if isinstance(vectors, dict) else None
@@ -512,6 +573,7 @@ class RunbookIndexBuilder:
         validate_payload_indexes: bool = True,
         chunker: Callable[[Sequence[RunbookDocument]], list[RunbookChunk]] = chunk_runbooks,
         chunking_manifest: Mapping[str, Any] | None = None,
+        sparse_tokenizer_name: str = BM25_TOKENIZER_IDENTIFIERS,
     ):
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", alias):
             raise ValueError("Runbook alias may contain only letters, digits, underscores, and hyphens")
@@ -520,6 +582,8 @@ class RunbookIndexBuilder:
         self.dense_encoder = dense_encoder
         self.validate_payload_indexes = validate_payload_indexes
         self.chunker = chunker
+        _bm25_tokenizer(sparse_tokenizer_name)
+        self.sparse_tokenizer_name = sparse_tokenizer_name
         self.chunking_manifest = dict(
             chunking_manifest
             or {
@@ -538,7 +602,11 @@ class RunbookIndexBuilder:
         if not documents:
             raise ValueError("At least one Runbook document is required")
         chunks = self.chunker(documents)
-        desired_hash = _content_hash(documents, self.dense_encoder, self.chunking_manifest)
+        hash_config = {
+            **self.chunking_manifest,
+            "sparse_tokenizer": self.sparse_tokenizer_name,
+        }
+        desired_hash = _content_hash(documents, self.dense_encoder, hash_config)
         current_target = _alias_target(self.client, self.alias)
         if current_target:
             try:
@@ -566,7 +634,10 @@ class RunbookIndexBuilder:
         elif self.client.collection_exists(collection_name):
             self.client.delete_collection(collection_name)
 
-        sparse_encoder = BM25SparseEncoder.fit([chunk.embedding_text for chunk in chunks])
+        sparse_encoder = BM25SparseEncoder.fit(
+            [chunk.embedding_text for chunk in chunks],
+            tokenizer_name=self.sparse_tokenizer_name,
+        )
         manifest = {
             "schema_version": MANIFEST_SCHEMA_VERSION,
             "content_hash": desired_hash,
@@ -628,12 +699,12 @@ class RunbookIndexBuilder:
         ):
             if len(dense_vector) != self.dense_encoder.dimension:
                 raise ValueError("Dense encoder returned an unexpected vector dimension")
-            sparse_vector = sparse_encoder.encode(text)
+            sparse_vector = sparse_encoder.encode_document(text)
             context_boost = float(self.chunking_manifest.get("context_term_boost", 1.0))
             if context_boost > 1.0:
                 context_indices = {
                     sparse_encoder.vocabulary[token]
-                    for token in _bm25_tokens("\n".join((chunk.title, *chunk.section_path)))
+                    for token in sparse_encoder.tokenize("\n".join((chunk.title, *chunk.section_path)))
                     if token in sparse_encoder.vocabulary
                 }
                 sparse_vector = SparseEncoding(
@@ -719,11 +790,13 @@ class RunbookIndexReadiness:
         client: Any,
         alias: str,
         expected_dense_dimension: int,
+        expected_dense_model: str | None = None,
         require_payload_indexes: bool = True,
     ):
         self.client = client
         self.alias = alias
         self.expected_dense_dimension = expected_dense_dimension
+        self.expected_dense_model = expected_dense_model
         self.require_payload_indexes = require_payload_indexes
 
     def status(self) -> str:
@@ -736,11 +809,37 @@ class RunbookIndexReadiness:
                 target,
                 self.alias,
                 self.expected_dense_dimension,
+                expected_dense_model=self.expected_dense_model,
                 require_payload_indexes=self.require_payload_indexes,
             )
         except Exception:
             return "unavailable"
         return "ready"
+
+
+_QUERY_TERM_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("telemetry", ("telemetry", "tracking", "instrumentation", "埋点", "上报")),
+    ("duplicate dedup replay 重复 去重 重放", ("duplicate", "dedup", "replay", "重复", "重放")),
+    ("missing loss delivery 丢失 缺失", ("missing", "loss", "stopped reporting", "丢失", "没上报")),
+    ("inventory stock sold out 库存 缺货", ("inventory", "stock", "sold out", "库存", "缺货")),
+    ("allocation sample ratio mismatch SRM 分流 样本比例", ("allocation", "sample ratio", "srm", "分流")),
+    ("channel attribution acquisition 渠道 归因", ("channel", "attribution", "acquisition", "渠道", "归因")),
+    ("payment checkout gateway 支付 收银台 网关", ("payment", "checkout", "gateway", "支付", "收银台")),
+    ("feature flag exposure bucket 曝光 分桶", ("feature flag", "exposure", "bucket", "曝光", "分桶")),
+)
+
+
+def _runbook_query_variants(query: str, *, enabled: bool) -> tuple[tuple[str, float], ...]:
+    if not enabled:
+        return ((query, 1.0),)
+    lowered = query.lower()
+    additions = [
+        expansion
+        for expansion, triggers in _QUERY_TERM_GROUPS
+        if any(trigger in lowered for trigger in triggers)
+    ]
+    normalized = f"{query} {' '.join(additions)}".strip()
+    return ((query, 1.0),) if normalized == query else ((query, 1.0), (normalized, 0.45))
 
 
 class QdrantRunbookIndex:
@@ -752,10 +851,36 @@ class QdrantRunbookIndex:
         client: Any,
         alias: str,
         dense_encoder: DenseEncoder,
+        reranker: Callable[[str, list[str]], list[float]] | None = None,
+        document_level_fusion: bool = True,
+        expand_query_terms: bool = False,
+        candidate_multiplier: int = 8,
+        standard_bm25_query: bool = True,
+        retrieval_channels: frozenset[str] | None = None,
+        rerank_top_k: int = 3,
+        rerank_min_margin: float = 0.15,
+        reranker_fail_open: bool = True,
     ):
+        if candidate_multiplier < 4:
+            raise ValueError("Runbook candidate multiplier must be at least 4")
         self.client = client
         self.alias = alias
         self.dense_encoder = dense_encoder
+        self.reranker = reranker
+        self.document_level_fusion = document_level_fusion
+        self.expand_query_terms = expand_query_terms
+        self.candidate_multiplier = candidate_multiplier
+        self.standard_bm25_query = standard_bm25_query
+        self.rerank_top_k = max(1, rerank_top_k)
+        self.rerank_min_margin = rerank_min_margin
+        self.reranker_fail_open = reranker_fail_open
+        self.retrieval_channels = retrieval_channels or frozenset(
+            {SPARSE_VECTOR_NAME, DENSE_VECTOR_NAME, TITLE_DENSE_VECTOR_NAME}
+        )
+        if not self.retrieval_channels or not self.retrieval_channels.issubset(
+            {SPARSE_VECTOR_NAME, DENSE_VECTOR_NAME, TITLE_DENSE_VECTOR_NAME}
+        ):
+            raise ValueError("Runbook retrieval channels are invalid")
 
     def search(
         self,
@@ -781,16 +906,29 @@ class QdrantRunbookIndex:
             raise RuntimeError("Offline Runbook index manifest is missing")
         if int(manifest.get("dense_dimension", 0)) != self.dense_encoder.dimension:
             raise RuntimeError("Runtime dense encoder dimension does not match Runbook index")
+        if manifest.get("dense_model") != self.dense_encoder.model_name:
+            raise RuntimeError("Runtime dense encoder model does not match Runbook index")
         sparse_encoder = BM25SparseEncoder.from_manifest(dict(manifest["sparse_encoder"]))
         conditions = self._payload_conditions(filters)
-        ranked = self._hybrid_point_search(
-            target,
-            manifest,
-            query,
-            conditions,
-            sparse_encoder,
-            limit,
-            deduplicate_documents,
+        ranked = (
+            self._document_hybrid_search(
+                target,
+                manifest,
+                query,
+                conditions,
+                sparse_encoder,
+                limit,
+            )
+            if deduplicate_documents and self.document_level_fusion
+            else self._legacy_point_fusion_search(
+                target,
+                manifest,
+                query,
+                conditions,
+                sparse_encoder,
+                limit,
+                deduplicate_documents,
+            )
         )
         payloads = [dict(point.payload or {}) for point, _ in ranked]
         expanded = self._expand_payloads(target, payloads, neighbor_window) if expand_neighbors else payloads
@@ -824,7 +962,73 @@ class QdrantRunbookIndex:
             conditions.append(models.FieldCondition(key=payload_key, match=models.MatchValue(value=value)))
         return conditions
 
-    def _hybrid_point_search(
+    def _document_hybrid_search(
+        self,
+        target: str,
+        manifest: Mapping[str, Any],
+        query: str,
+        conditions: Sequence[Any],
+        sparse_encoder: BM25SparseEncoder,
+        limit: int,
+    ) -> list[tuple[Any, float]]:
+        candidate_documents = max(limit * 4, 16)
+        fused: dict[str, tuple[Any, float]] = {}
+        for variant, query_weight in _runbook_query_variants(query, enabled=self.expand_query_terms):
+            ranked = self._legacy_point_fusion_search(
+                target,
+                manifest,
+                variant,
+                conditions,
+                sparse_encoder,
+                candidate_documents,
+                True,
+            )
+            for rank, (point, _) in enumerate(ranked, start=1):
+                document_id = str(dict(point.payload or {}).get("document_id", ""))
+                if not document_id:
+                    continue
+                existing = fused.get(document_id)
+                score = query_weight / (60.0 + rank)
+                fused[document_id] = (
+                    existing[0] if existing else point,
+                    (existing[1] if existing else 0.0) + score,
+                )
+        candidates = sorted(fused.values(), key=lambda item: item[1], reverse=True)
+        if not self.reranker or not candidates:
+            return candidates[:limit]
+        rerank_window = min(self.rerank_top_k, len(candidates))
+        head = candidates[:rerank_window]
+        passages = []
+        for point, _ in head:
+            payload = dict(point.payload or {})
+            section = " > ".join(str(value) for value in payload.get("section_path", []))
+            passages.append(
+                f"{payload.get('title', '')}\n{section}\n{payload.get('content', '')}".strip()
+            )
+        try:
+            rerank_scores = self.reranker(query, passages)
+        except Exception:
+            if self.reranker_fail_open:
+                return candidates[:limit]
+            raise
+        if len(rerank_scores) != len(head):
+            if self.reranker_fail_open:
+                return candidates[:limit]
+            raise ValueError("Runbook reranker result count does not match candidates")
+        best_index = max(range(len(head)), key=lambda index: rerank_scores[index])
+        if (
+            best_index == 0
+            or rerank_scores[best_index] - rerank_scores[0] < self.rerank_min_margin
+        ):
+            return candidates[:limit]
+        reranked_head = [
+            (point, float(score))
+            for (point, _), score in zip(head, rerank_scores, strict=True)
+        ]
+        reranked_head.sort(key=lambda item: item[1], reverse=True)
+        return [*reranked_head, *candidates[rerank_window:limit]][:limit]
+
+    def _legacy_point_fusion_search(
         self,
         target: str,
         manifest: Mapping[str, Any],
@@ -834,12 +1038,16 @@ class QdrantRunbookIndex:
         limit: int,
         deduplicate_documents: bool,
     ) -> list[tuple[Any, float]]:
-        sparse = sparse_encoder.encode(query)
+        sparse = (
+            sparse_encoder.encode_query(query)
+            if self.standard_bm25_query
+            else sparse_encoder.encode_document(query)
+        )
         dense = self.dense_encoder.encode([query])[0]
         candidate_limit = max(limit * 4, 12)
         query_filter = models.Filter(must=list(conditions))
         prefetch = []
-        if sparse.indices:
+        if sparse.indices and SPARSE_VECTOR_NAME in self.retrieval_channels:
             prefetch.append(
                 models.Prefetch(
                     query=models.SparseVector(indices=sparse.indices, values=sparse.values),
@@ -848,15 +1056,19 @@ class QdrantRunbookIndex:
                     filter=query_filter,
                 )
             )
-        prefetch.append(
-            models.Prefetch(
-                query=dense,
-                using=DENSE_VECTOR_NAME,
-                limit=candidate_limit,
-                filter=query_filter,
+        if DENSE_VECTOR_NAME in self.retrieval_channels:
+            prefetch.append(
+                models.Prefetch(
+                    query=dense,
+                    using=DENSE_VECTOR_NAME,
+                    limit=candidate_limit,
+                    filter=query_filter,
+                )
             )
-        )
-        if manifest.get("title_dense_vector_name") == TITLE_DENSE_VECTOR_NAME:
+        if (
+            TITLE_DENSE_VECTOR_NAME in self.retrieval_channels
+            and manifest.get("title_dense_vector_name") == TITLE_DENSE_VECTOR_NAME
+        ):
             prefetch.append(
                 models.Prefetch(
                     query=dense,
@@ -865,6 +1077,8 @@ class QdrantRunbookIndex:
                     filter=query_filter,
                 )
             )
+        if not prefetch:
+            return []
         if len(prefetch) > 1:
             response = self.client.query_points(
                 collection_name=target,
@@ -874,10 +1088,11 @@ class QdrantRunbookIndex:
                 with_payload=True,
             )
         else:
+            only = prefetch[0]
             response = self.client.query_points(
                 collection_name=target,
-                query=dense,
-                using=DENSE_VECTOR_NAME,
+                query=only.query,
+                using=only.using,
                 query_filter=query_filter,
                 limit=candidate_limit if deduplicate_documents else limit,
                 with_payload=True,
@@ -892,12 +1107,14 @@ class QdrantRunbookIndex:
             grouped.setdefault(document_id, []).append(point)
             document_scores.setdefault(document_id, float(point.score))
 
-        query_tokens = set(_bm25_tokens(query))
+        query_tokens = set(sparse_encoder.tokenize(query))
 
         def chunk_relevance(point: Any) -> tuple[float, float]:
             payload = dict(point.payload or {})
             section_text = " ".join(str(value) for value in payload.get("section_path", []))
-            chunk_tokens = set(_bm25_tokens(f"{section_text}\n{payload.get('content', '')}"))
+            chunk_tokens = set(
+                sparse_encoder.tokenize(f"{section_text}\n{payload.get('content', '')}")
+            )
             lexical_score = sum(
                 sparse_encoder.idf.get(token, 0.0)
                 for token in query_tokens.intersection(chunk_tokens)
@@ -984,6 +1201,39 @@ class BgeM3DenseEncoder:
 
             self._embedder = BgeM3Embedder(model_name=self.model_name)
         return self._embedder.encode(texts)
+
+
+class BgeRunbookReranker:
+    """Lazy adapter so API startup does not load reranker weights before first retrieval."""
+
+    def __init__(
+        self,
+        *,
+        model_name: str | None = None,
+        model_dir: Path | None = None,
+        device: str | None = None,
+        batch_size: int | None = None,
+        max_length: int | None = None,
+    ) -> None:
+        self.model_name = model_name
+        self.model_dir = model_dir
+        self.device = device
+        self.batch_size = batch_size
+        self.max_length = max_length
+        self._reranker: Any | None = None
+
+    def __call__(self, query: str, passages: list[str]) -> list[float]:
+        if self._reranker is None:
+            from app.vector_store import BgeReranker
+
+            self._reranker = BgeReranker(
+                model_name=self.model_name,
+                model_dir=self.model_dir,
+                device=self.device,
+                batch_size=self.batch_size,
+                max_length=self.max_length,
+            )
+        return self._reranker.score(query, passages)
 
 
 def qdrant_client(url: str, *, timeout: float = 5.0) -> QdrantClient:

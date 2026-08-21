@@ -7,11 +7,20 @@ from pathlib import Path
 from sqlalchemy import func, select
 from qdrant_client import QdrantClient
 
+from app.experiment_data import (
+    DimensionSlice,
+    FunnelCounts,
+    MaterializedExperimentData,
+    OperationalSignal,
+)
 from app.experiment_store import ExperimentStore, IncidentMemoryRecord, OutboxEventRecord
 from app.incident_memory import IncidentMemory, IncidentMemoryIndex, MemoryLifecycle
 from app.memory_index import QdrantIncidentMemoryIndex
 from app.outbox import OutboxDispatcher
-from app.persistent_memory import PersistentIncidentMemoryRepository
+from app.persistent_memory import (
+    PersistentIncidentMemoryRepository,
+    build_memory_queries,
+)
 
 
 NOW = datetime(2026, 8, 8, tzinfo=timezone.utc)
@@ -45,7 +54,7 @@ def provisional(memory_id: str, investigation_id: str, *, value: str = "telemetr
     )
 
 
-def test_three_independent_events_promote_provisional_fact_without_human_review(tmp_path: Path) -> None:
+def test_three_provisional_repetitions_do_not_promote_to_stable(tmp_path: Path) -> None:
     store, repository, _ = make_repository(tmp_path)
 
     for index in range(1, 4):
@@ -55,11 +64,35 @@ def test_three_independent_events_promote_provisional_fact_without_human_review(
         records = list(db.scalars(select(IncidentMemoryRecord)))
 
     assert len(records) == 1
-    assert records[0].verification == "stable"
-    assert records[0].memory_type == "semantic_fact"
+    assert records[0].verification == "provisional"
+    assert records[0].memory_type == "provisional_incident"
     assert records[0].support_count == 3
     assert records[0].support_investigation_ids == ["inv_1", "inv_2", "inv_3"]
-    assert records[0].expires_at is None
+    assert records[0].verified_support_investigation_ids == []
+    assert records[0].expires_at is not None
+
+
+def test_three_independently_verified_investigations_promote_to_stable(tmp_path: Path) -> None:
+    store, repository, _ = make_repository(tmp_path)
+
+    for index in range(1, 4):
+        memory = replace(
+            provisional(f"mem_verified_{index}", f"inv_{index}"),
+            verification="verified",
+            memory_type="episodic_incident",
+            confidence=0.92,
+            expires_at=None,
+        )
+        repository.record(memory, investigation_id=f"inv_{index}")
+
+    with store.session_factory() as db:
+        record = db.scalar(select(IncidentMemoryRecord))
+
+    assert record.verification == "stable"
+    assert record.memory_type == "semantic_fact"
+    assert record.support_count == 3
+    assert record.verified_support_investigation_ids == ["inv_1", "inv_2", "inv_3"]
+    assert record.expires_at is None
 
 
 def test_duplicate_support_is_idempotent_and_outbox_revision_is_unique(tmp_path: Path) -> None:
@@ -176,6 +209,60 @@ def test_retrieval_combines_recency_confidence_and_metadata_filters() -> None:
 
     assert [result.memory.id for result in results] == ["recent", "older"]
     assert results[0].score > results[1].score
+
+
+def test_memory_queries_include_metric_segment_and_event_context() -> None:
+    control = FunnelCounts(10_000, 4_000, 2_000, 1_000, 900)
+    treatment = FunnelCounts(10_000, 3_600, 1_700, 800, 650)
+    experiment = MaterializedExperimentData(
+        id="exp_query",
+        name="Android checkout experiment",
+        control=control,
+        treatment=treatment,
+        slices=(
+            DimensionSlice("platform", "android", "control", control),
+            DimensionSlice("platform", "android", "treatment", treatment),
+        ),
+        signals=(
+            OperationalSignal(
+                "release",
+                "Android 6.4.1 rollout",
+                "2026-08-20T00:00:00Z",
+                {"platform": "android", "version": "6.4.1"},
+            ),
+        ),
+        feedback=(),
+        runbooks=(),
+    )
+
+    queries = build_memory_queries(experiment)
+
+    assert len(queries) == 3
+    assert "payment conversion dropped below control" in queries[0]
+    assert "platform=android" in queries[1]
+    assert "Android 6.4.1 rollout" in queries[2]
+
+
+def test_memory_queries_skip_empty_auxiliary_context() -> None:
+    control = FunnelCounts(10_000, 4_000, 2_000, 1_000, 900)
+    treatment = FunnelCounts(10_000, 3_600, 1_700, 800, 650)
+    experiment = MaterializedExperimentData(
+        id="exp_sparse_query",
+        name="Sparse checkout experiment",
+        control=control,
+        treatment=treatment,
+        slices=(),
+        signals=(),
+        feedback=(),
+        runbooks=(),
+    )
+
+    queries = build_memory_queries(experiment)
+
+    assert queries == (
+        "Sparse checkout experiment payment conversion dropped below control "
+        "(0.0650 vs 0.0900)",
+    )
 
 
 def test_qdrant_memory_index_supports_incremental_hybrid_search_and_rebuild() -> None:

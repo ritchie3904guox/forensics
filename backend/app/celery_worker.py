@@ -11,7 +11,7 @@ from app.memory_index import QdrantIncidentMemoryIndex
 from app.outbox import OutboxDispatcher
 from app.persistent_memory import PersistentIncidentMemoryRepository
 from app.policy_runtime import InvestigationPolicyRouter
-from app.runbook_index import BgeM3DenseEncoder, QdrantRunbookIndex, qdrant_client
+from app.runbook_index import BgeM3DenseEncoder, BgeRunbookReranker, QdrantRunbookIndex, qdrant_client
 
 
 class CeleryOutboxJobQueue:
@@ -115,6 +115,7 @@ def register_outbox_task(
                             model_name=runbook_dense_model,
                             dimension=runbook_dense_dimension,
                         ),
+                        reranker=BgeRunbookReranker(),
                     )
                 ),
             ),

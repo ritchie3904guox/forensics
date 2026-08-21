@@ -204,6 +204,9 @@ def _memory_payload(memory: IncidentMemory) -> dict[str, Any]:
         "expires_at": memory.expires_at.isoformat() if memory.expires_at else None,
         "semantic_key": memory.semantic_key,
         "support_investigation_ids": list(memory.support_investigation_ids),
+        "verified_support_investigation_ids": list(
+            memory.verified_support_investigation_ids
+        ),
         "supersedes_id": memory.supersedes_id,
     }
 
@@ -228,6 +231,10 @@ def _payload_memory(payload: Mapping[str, Any]) -> IncidentMemory:
         semantic_key=str(payload.get("semantic_key", "")),
         support_investigation_ids=tuple(
             str(item) for item in payload.get("support_investigation_ids", [])
+        ),
+        verified_support_investigation_ids=tuple(
+            str(item)
+            for item in payload.get("verified_support_investigation_ids", [])
         ),
         supersedes_id=(str(payload["supersedes_id"]) if payload.get("supersedes_id") else None),
     )

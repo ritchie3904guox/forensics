@@ -122,4 +122,6 @@ def test_agent_adds_rag_only_when_structured_evidence_is_inconclusive() -> None:
     assert result.root_cause == "needs_human_analysis"
     assert result.steps[-1].action == "search_runbooks"
     assert result.evidence[-1].evidence_type == "runbook"
-    assert result.evidence[-1].payload["retrieval_strategy"] == "metadata+bm25+dense+rrf+rerank"
+    assert result.evidence[-1].payload["retrieval_strategy"] == (
+        "metadata+bm25+dense+rrf+lightweight_rerank"
+    )
